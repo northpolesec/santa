@@ -363,6 +363,11 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedExec& msg, SNTC
     str.append([NonNull(cd.teamID) UTF8String]);
   }
 
+  if (cd.signingID.length) {
+    str.append("|signingid=");
+    AppendSanitized(str, cd.signingID);
+  }
+
   if (cd.quarantineURL) {
     str.append("|quarantine_url=");
     AppendSanitized(str, cd.quarantineURL);
