@@ -172,6 +172,9 @@ class NetworkActivityCapturingBasicString : public BasicString {
 }
 
 - (void)testSerializeMessageExec {
+  self.testCachedDecision.teamID = @"TEAM123";
+  self.testCachedDecision.signingID = @"TEAM123:com.example.exec";
+
   es_file_t procFile = MakeESFile("foo");
   es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
 
@@ -192,11 +195,59 @@ class NetworkActivityCapturingBasicString : public BasicString {
   std::string got = BasicStringSerializeMessage(mockESApi, &esMsg, self.mockDecisionCache);
   std::string want =
       "action=EXEC|decision=ALLOW|reason=BINARY|explain=extra!|sha256=1234_hash|"
-      "cert_sha256=5678_hash|cert_cn=|quarantine_url=google.com|pid=12|pidversion="
+      "cert_sha256=5678_hash|cert_cn=|teamid=TEAM123|signingid=TEAM123:com.example.exec|"
+      "quarantine_url=google.com|pid=12|pidversion="
       "89|ppid=56|uid=-2|user=nobody|gid=-1|group=nogroup|mode=L|path=execpath<pipe>|"
       "args=exec<pipe>path -l\\n-t -v\\r--foo|machineid=my_id\n";
 
   XCTAssertCppStringEqual(got, want);
+}
+
+- (void)testSerializeMessageExecSigningIDValues {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_file_t execFile = MakeESFile("execpath");
+  es_process_t procExec = MakeESProcess(&execFile, MakeAuditToken(12, 89), MakeAuditToken(56, 78));
+
+  OCMStub([self.mockDecisionCache cachedDecisionForFile:{}])
+      .ignoringNonObjectArgs()
+      .andReturn(self.testCachedDecision);
+
+  const struct {
+    NSString* signingID;
+    SNTEventState decision;
+    std::string want;
+  } tests[] = {
+      {nil, SNTEventStateAllowBinary, ""},
+      {@"", SNTEventStateAllowBinary, ""},
+      {@"TEAM123:com.example.exec", SNTEventStateBlockBinary,
+       "|signingid=TEAM123:com.example.exec|"},
+      {@"platform:com.apple.example", SNTEventStateAllowPlatform,
+       "|signingid=platform:com.apple.example|"},
+      {@"TEAM123:com.example.exec|tag\nnext\rline", SNTEventStateAllowBinary,
+       "|signingid=TEAM123:com.example.exec<pipe>tag\\nnext\\rline|"},
+  };
+
+  for (const auto& test : tests) {
+    self.testCachedDecision.signingID = test.signingID;
+    self.testCachedDecision.decision = test.decision;
+    bool denied = test.decision == SNTEventStateBlockBinary;
+    es_message_t esMsg = MakeESMessage(denied ? ES_EVENT_TYPE_AUTH_EXEC : ES_EVENT_TYPE_NOTIFY_EXEC,
+                                      &proc, denied ? ActionType::Auth : ActionType::Notify);
+    esMsg.event.exec.target = &procExec;
+    auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+    EXPECT_CALL(*mockESApi, ExecArgCount).WillOnce(testing::Return(0));
+
+    std::string got = BasicStringSerializeMessage(mockESApi, &esMsg, self.mockDecisionCache);
+    if (test.want.empty()) {
+      XCTAssertTrue(got.find("|signingid=") == std::string::npos);
+    } else {
+      XCTAssertTrue(got.find(test.want) != std::string::npos);
+    }
+    if (denied) {
+      XCTAssertTrue(got.find("action=EXEC|decision=DENY|") != std::string::npos);
+    }
+  }
 }
 
 - (void)testSerializeMessageExecWithoutCachedDecision {
