@@ -233,7 +233,7 @@ class NetworkActivityCapturingBasicString : public BasicString {
     self.testCachedDecision.decision = test.decision;
     bool denied = test.decision == SNTEventStateBlockBinary;
     es_message_t esMsg = MakeESMessage(denied ? ES_EVENT_TYPE_AUTH_EXEC : ES_EVENT_TYPE_NOTIFY_EXEC,
-                                      &proc, denied ? ActionType::Auth : ActionType::Notify);
+                                       &proc, denied ? ActionType::Auth : ActionType::Notify);
     esMsg.event.exec.target = &procExec;
     auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
     EXPECT_CALL(*mockESApi, ExecArgCount).WillOnce(testing::Return(0));
