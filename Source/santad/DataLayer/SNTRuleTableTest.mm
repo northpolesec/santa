@@ -32,6 +32,7 @@
 #import "Source/common/SNTRuleIdentifiers.h"
 #import "Source/common/SigningIDHelpers.h"
 #import "Source/common/TestUtils.h"
+#include "Source/santad/CELv2Engine.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 
 /// This test case actually tests SNTRuleTable and SNTRule
@@ -292,7 +293,6 @@ static struct RuleIdentifiers UnruledIdentifiers() {
          @(SNTRuleStateAllowLocalBinary),
          @(SNTRuleStateAllowLocalSigningID),
          @(SNTRuleStateCEL),
-         @(SNTRuleStateCELv2),
          @(SNTRuleStateSeatbelt),
        ]) {
     SNTRule* rule = [[SNTRule alloc] initWithIdentifier:sha256
@@ -467,22 +467,29 @@ static struct RuleIdentifiers UnruledIdentifiers() {
   XCTAssertEqual(errors.firstObject.code, SNTErrorCodeRuleInvalidCELExpression);
 }
 
-- (void)testCELExpressionVersion {
+// A CEL v2 rule is accepted exactly when the build includes CEL v2.
+- (void)testCELv2RuleAcceptedOnlyWithCELv2 {
   SNTRule* r = [[SNTRule alloc] init];
   r.identifier = @"7ae80b9ab38af0c63a9a81765f434d9a7cd8f720eb6037ef303de39d779bc258";
   r.type = SNTRuleTypeCertificate;
-  r.state = SNTRuleStateCEL;
-  r.celExpr = @"euid == 0 ? REQUIRE_TOUCHID : ALLOWLIST";
+  r.state = SNTRuleStateCELv2;
+  r.celExpr = @"ALLOWLIST";
 
   NSArray<NSError*>* errors;
   XCTAssertTrue([self.sut addExecutionRules:@[ r ] ruleCleanup:SNTRuleCleanupNone errors:&errors]);
-  XCTAssertEqual(errors.count, 1);
-  XCTAssertEqual(errors.firstObject.code, SNTErrorCodeRuleInvalidCELExpression);
-
-  errors = nil;
-  r.state = SNTRuleStateCELv2;
-  XCTAssertTrue([self.sut addExecutionRules:@[ r ] ruleCleanup:SNTRuleCleanupNone errors:&errors]);
-  XCTAssertEqual(errors.count, 0);
+  SNTRule* stored = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){.certificateSHA256 = r.identifier}];
+  if (santa::CELv2Engine::Create()) {
+    XCTAssertEqual(errors.count, 0);
+    XCTAssertEqual(stored.state, SNTRuleStateCELv2);
+    XCTAssertEqualObjects(stored.celExpr, @"ALLOWLIST");
+  } else {
+    XCTAssertEqual(errors.count, 1);
+    XCTAssertEqual(errors.firstObject.code, SNTErrorCodeRuleInvalidCELExpression);
+    XCTAssertEqualObjects(errors.firstObject.localizedFailureReason,
+                          @"This build does not support CEL v2");
+    XCTAssertNil(stored);
+  }
 }
 
 - (void)testAddRemoveFetchFileAccessRule {

@@ -133,8 +133,7 @@ typedef NS_ENUM(NSInteger, SNTClientMode) {
 // (the ExecutableIntegrityPolicy key): the file changed during launch and its signing vendor
 // no longer matches, or Santa could not read it.
 //
-// Values are pinned: they are persisted in the sync-state plist, encoded across XPC, and
-// equal to the sync v2 ExecutableIntegrityPolicy enum on the wire.
+// Values are pinned: they are persisted in the sync-state plist and encoded across XPC.
 typedef NS_ENUM(NSInteger, SNTExecutableIntegrityPolicy) {
   SNTExecutableIntegrityPolicyUnknown = 0,
   SNTExecutableIntegrityPolicyEnforce = 1,
@@ -199,6 +198,7 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateAllowCompilerCDHash = 1ULL << 53,
   SNTEventStateAllowCELFallback = 1ULL << 54,
   SNTEventStateAllowPlatform = 1ULL << 55,
+  SNTEventStateAllowCompilerCELFallback = 1ULL << 56,
 
   // Block and Allow masks
   SNTEventStateBlock = 0xFFFFFFULL << 16,
@@ -239,6 +239,7 @@ typedef NS_ENUM(NSInteger, SNTSyncStatusType) {
   SNTSyncStatusTypeSyncStarted,
   SNTSyncStatusTypeFailedXPCConnection,
   SNTSyncStatusTypeUnknown,
+  SNTSyncStatusTypeSyncV2Unsupported,
 };
 
 typedef NS_ENUM(NSInteger, SNTSyncContentEncoding) {

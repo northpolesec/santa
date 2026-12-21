@@ -22,9 +22,11 @@
 #include <string_view>
 #include <utility>
 
+#include "Source/common/cel/Annotation.h"
 #include "Source/common/processtree/annotations/annotator.h"
 #include "Source/common/processtree/process.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/functional/function_ref.h"
 #include "telemetry/v1.pb.h"
 
 namespace santa::santad::process_tree {
@@ -55,17 +57,22 @@ class CELAnnotator : public Annotator {
   struct Entry {
     bool fork = false;
     bool exec = false;
+    // The name has an expanded {session} id. No rule can name it, so it stays
+    // out of the tree's annotation index. Telemetry still exports it.
+    bool session = false;
+    pid_t source_pid = 0;
 
     bool operator==(const Entry& other) const {
-      return fork == other.fork && exec == other.exec;
+      return fork == other.fork && exec == other.exec &&
+             session == other.session && source_pid == other.source_pid;
     }
   };
   using EntryMap = absl::flat_hash_map<std::string, Entry>;
 
   // Annotation names come from rules, which propagate to every descendant, so
   // a runaway expression would otherwise grow the tree's memory without bound.
-  static constexpr size_t kMaxNameLength = 128;
-  static constexpr size_t kMaxEntries = 32;
+  static constexpr size_t kMaxNameLength = santa::cel::kMaxAnnotationNameLength;
+  static constexpr size_t kMaxEntries = santa::cel::kMaxAnnotations;
 
   CELAnnotator() = default;
   explicit CELAnnotator(EntryMap entries) : entries_(std::move(entries)) {}
@@ -77,10 +84,19 @@ class CELAnnotator : public Annotator {
 
   std::shared_ptr<const Annotator> Propagate(bool across_exec) const override;
   bool PropagatesWholly(bool across_exec) const override;
+  void ForEachIndexedName(
+      absl::FunctionRef<void(std::string_view)> f) const override;
 
   std::optional<::santa::telemetry::v1::Annotations> Proto() const override;
 
-  bool Has(std::string_view name) const { return entries_.contains(name); }
+  bool Has(std::string_view name) const override {
+    return entries_.contains(name);
+  }
+  void ForEachSourcePID(std::string_view name,
+                        absl::FunctionRef<void(pid_t)> f) const override {
+    auto entry = entries_.find(name);
+    if (entry != entries_.end()) f(entry->second.source_pid);
+  }
   const EntryMap& entries() const { return entries_; }
 
  private:

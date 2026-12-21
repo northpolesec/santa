@@ -30,7 +30,8 @@ namespace santa {
 
 // Create a block that returns a santa::cel::Activation object for the given
 // Message and signing metadata. The block defines a bool parameter that
-// determines whether to create a v1 or v2 activation object.
+// determines whether to create a v1 or v2 activation object. It returns nullptr
+// for useV2 in a build without CEL v2.
 //
 // `now` is the evaluation time policy_for_range() judges its windows against.
 // santad passes the minimum believable time, so a system clock moved backwards

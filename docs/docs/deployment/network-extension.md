@@ -80,6 +80,7 @@ santad               | 2026.3 (build 187)
 santactl             | 2026.3 (build 187)
 SantaGUI             | 2026.3 (build 187)
 santanetd (BETA)     | 2026.3 (build 187)
+Signed by            | North Pole Security, Inc. (ZMCG7MLDV9)
 ```
 
 If a newer version of the network extension is available, it will be noted in the

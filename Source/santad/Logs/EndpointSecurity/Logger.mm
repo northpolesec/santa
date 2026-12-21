@@ -42,7 +42,7 @@
 #include "Source/santad/Logs/EndpointSecurity/Writers/Spool.h"
 #include "Source/santad/Logs/EndpointSecurity/Writers/Syslog.h"
 #import "Source/santad/SNTDecisionCache.h"
-#include "Source/santad/SleighLauncher.h"
+#include "Source/santad/TelemetryExporter.h"
 #include "absl/container/flat_hash_map.h"
 
 namespace santa {
@@ -61,7 +61,7 @@ static constexpr uint32_t kMaxTelemetryExportIntervalSecs = 3600;
 // Translate configured log type to appropriate Serializer/Writer pairs
 std::unique_ptr<Logger> Logger::Create(
     std::shared_ptr<EndpointSecurityAPI> esapi,
-    std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
+    std::unique_ptr<santa::TelemetryExporter> telemetry_exporter,
     GetExportConfigBlock getExportConfigBlock, SpoolFileClosedBlock spoolFileClosed,
     TelemetryEvent telemetry_mask, SNTEventLogType log_type, SNTDecisionCache* decision_cache,
     NSString* event_log_path, NSString* spool_log_path, size_t spool_dir_size_threshold,
@@ -128,7 +128,7 @@ std::unique_ptr<Logger> Logger::Create(
   }
 
   auto logger = std::make_unique<Logger>(
-      std::move(sleigh_launcher), getExportConfigBlock, telemetry_mask,
+      std::move(telemetry_exporter), getExportConfigBlock, telemetry_mask,
       telemetry_export_timeout_seconds, telemetry_export_batch_threshold_size_mb,
       telemetry_export_max_files_per_batch, std::move(serializer), std::move(writer));
 
@@ -137,7 +137,7 @@ std::unique_ptr<Logger> Logger::Create(
   return logger;
 }
 
-Logger::Logger(std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
+Logger::Logger(std::unique_ptr<santa::TelemetryExporter> telemetry_exporter,
                GetExportConfigBlock get_export_config_block, TelemetryEvent telemetry_mask,
                uint32_t telemetry_export_timeout_seconds,
                uint32_t telemetry_export_batch_threshold_size_mb,
@@ -146,7 +146,7 @@ Logger::Logger(std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
     : Timer<Logger>(kMinTelemetryExportIntervalSecs, kMaxTelemetryExportIntervalSecs,
                     Timer::OnStart::kFireImmediately, "TelemetryExportIntervalSec",
                     Logger::RescheduleMode::kTrailingEdge),
-      sleigh_launcher_(std::move(sleigh_launcher)),
+      telemetry_exporter_(std::move(telemetry_exporter)),
       get_export_config_block_(get_export_config_block),
       telemetry_mask_(telemetry_mask),
       serializer_(std::move(serializer)),
@@ -232,9 +232,8 @@ void Logger::ExportTelemetry() {
 }
 
 void Logger::ExportTelemetrySerialized() {
-  // Check if sleigh launcher is available
-  if (!sleigh_launcher_) {
-    LOGW(@"Telemetry export enabled, but no Sleigh launcher configured.");
+  if (!telemetry_exporter_) {
+    LOGW(@"Telemetry export enabled, but no telemetry exporter configured.");
     return;
   }
 
@@ -293,17 +292,16 @@ void Logger::ExportTelemetrySerialized() {
       break;
     }
 
-    // Launch sleigh
-    absl::Status result = sleigh_launcher_->LaunchTelemetryExport(
+    absl::Status result = telemetry_exporter_->Export(
         files_to_export, export_timeout_secs_->load(std::memory_order_relaxed));
 
     if (result.ok()) {
-      LOGD(@"Successfully exported %zu telemetry files via sleigh", files_to_export.size());
+      LOGD(@"Successfully exported %zu telemetry files", files_to_export.size());
       for (const auto& file : files_to_export) {
         tracker_.AckCompleted(file);
       }
     } else {
-      LOGE(@"Failed to export telemetry via sleigh: %s", std::string(result.message()).c_str());
+      LOGE(@"Failed to export telemetry: %s", std::string(result.message()).c_str());
       // Don't continue processing after a failure
       continue_processing = false;
     }

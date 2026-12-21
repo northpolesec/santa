@@ -139,6 +139,9 @@
   for (NSUInteger i = 0; (anAttr = a.lists[i]); ++i) {
     OIDKeyValue* keyValue = anAttr->vals[0];
 
+    // SecAsn1Decode accepts an empty SET, which leaves vals[0] == NULL.
+    if (!keyValue) continue;
+
     // Sanity check
     if (keyValue->value.Length > data.length) {
       SecAsn1CoderRelease(coder);

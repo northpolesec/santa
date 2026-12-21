@@ -34,7 +34,9 @@
 #import "Source/common/SantaCache.h"
 #import "Source/common/SigningIDHelpers.h"
 #include "Source/common/String.h"
+#include "Source/common/cel/CELV1.h"
 #include "Source/common/cel/Evaluator.h"
+#include "Source/santad/CELv2Engine.h"
 
 #include <array>
 #include <cstring>
@@ -130,8 +132,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 }
 
 @interface SNTRuleTable () {
-  std::unique_ptr<santa::cel::Evaluator<false>> _celEvaluator;
-  std::unique_ptr<santa::cel::Evaluator<true>> _celV2Evaluator;
+  std::unique_ptr<santa::cel::Evaluator<santa::cel::CELV1>> _celEvaluator;
   dispatch_once_t _criticalSystemBinariesToken;
   // Negative cache for the `execution_rules` query in `executionRuleForIdentifiers:`: records the
   // identifier sets that matched no row, so repeat executions of the same unruled binary skip the
@@ -433,7 +434,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     // Re-key network_flow_rules on `name` (the sync server's identity for the rule).
     // `rule_id` is the rule's version; it is kept UNIQUE because santanetd still
     // uses it as the unique in-memory identity / precedence tiebreak, reading it
-    // out of the serialized Add blob.
+    // out of the serialized rule blob.
     //
     // The pre-v14 schema keyed on `rule_id` and had no `name` column. These
     // rules are server-owned and re-sync on the next rule download, so the
@@ -463,18 +464,11 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
   self.santadCSInfo = [[MOLCodesignChecker alloc] initWithSelf];
   self.launchdCSInfo = [[MOLCodesignChecker alloc] initWithPID:1];
 
-  auto celEval = santa::cel::Evaluator<false>::Create();
+  auto celEval = santa::cel::Evaluator<santa::cel::CELV1>::Create();
   if (celEval.ok()) {
     _celEvaluator = std::move(celEval.value());
   } else {
     LOGE(@"Failed to create CEL evaluator: %s", std::string(celEval.status().message()).c_str());
-  }
-
-  auto celEvalV2 = santa::cel::Evaluator<true>::Create();
-  if (celEvalV2.ok()) {
-    _celV2Evaluator = std::move(celEvalV2.value());
-  } else {
-    LOGE(@"Failed to create CELv2 evaluator: %s", std::string(celEval.status().message()).c_str());
   }
 
   // Critical system binaries (hashing + codesigning real binaries) are computed
@@ -884,18 +878,19 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 
     if (rule.state == SNTRuleStateCEL || rule.state == SNTRuleStateCELv2) {
       google::protobuf::Arena arena;
-      absl::StatusOr<std::unique_ptr<::google::api::expr::runtime::CelExpression>> celExpr;
+      absl::Status celStatus = absl::InternalError("CEL evaluator unavailable");
       if (rule.state == SNTRuleStateCEL && _celEvaluator != nullptr) {
-        celExpr = _celEvaluator->Compile(santa::NSStringToUTF8StringView(rule.celExpr), &arena);
-      } else if (rule.state == SNTRuleStateCELv2 && _celV2Evaluator != nullptr) {
-        celExpr = _celV2Evaluator->Compile(santa::NSStringToUTF8StringView(rule.celExpr), &arena);
+        celStatus =
+            _celEvaluator->Compile(santa::NSStringToUTF8StringView(rule.celExpr), &arena).status();
+      } else if (rule.state == SNTRuleStateCELv2) {
+        celStatus = santa::CELv2Engine::CheckRule(santa::NSStringToUTF8StringView(rule.celExpr));
       }
-      if (!celExpr.ok()) {
+      if (!celStatus.ok()) {
         [errors addObject:
                     [SNTError
                         createErrorWithCode:SNTErrorCodeRuleInvalidCELExpression
                                     message:@"Rule array contained rule with invalid CEL expression"
-                                     detail:santa::StringToNSString(celExpr.status().message())]];
+                                     detail:santa::StringToNSString(celStatus.message())]];
         continue;
       }
     }
@@ -1238,9 +1233,9 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     return self.cachedNetworkFlowRulesHash;
   }
 
-  // Column order: 0=name, 1=rule_id, 2=rule_blob. Both `name` (field 1) and `rule_id` (field 2)
-  // of the NetworkFlowRule.Add proto are already part of rule_blob, so the hash need only fold
-  // in the blob bytes; ordering by name ASC makes it deterministic.
+  // Column order: 0=name, 1=rule_id, 2=rule_blob. rule_blob already holds the rule's name and
+  // id, so the hash need only fold in the blob bytes; ordering by name ASC makes it
+  // deterministic.
   santa::Xxhash128 h;
   FMResultSet* rs = [db executeQuery:@"SELECT name, rule_id, rule_blob FROM network_flow_rules "
                                      @"ORDER BY name ASC"];

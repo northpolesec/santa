@@ -14,6 +14,7 @@ objc_library(
         "SNTCommand.h",
         "SNTCommandController.h",
     ],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTError",
@@ -51,67 +52,6 @@ objc_library(
 )
 
 objc_library(
-    name = "SNTCommandTelemetry",
-    srcs = ["Commands/SNTCommandTelemetry.mm"],
-    deps = [
-        ":santactl_cmd",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTXPCControlInterface",
-    ],
-)
-
-objc_library(
-    name = "SNTCommandCommand",
-    srcs = ["Commands/SNTCommandCommand.mm"],
-    deps = [
-        ":santactl_cmd",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTKillCommand",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTXPCControlInterface",
-    ],
-)
-
-objc_library(
-    name = "SNTCommandMonitorMode",
-    srcs = ["Commands/SNTCommandMonitorMode.mm"],
-    deps = [
-        ":santactl_cmd",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTXPCControlInterface",
-    ],
-)
-
-objc_library(
-    name = "SNTCommandSandbox",
-    srcs = ["Commands/SNTCommandSandbox.mm"],
-    deps = [
-        ":santactl_cmd",
-        "//Source/common:AccountLookup",
-        "//Source/common:MOLCodesignChecker",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTFileInfo",
-        "//Source/common:SNTRuleIdentifiers",
-        "//Source/common:SNTSandboxExecRequest",
-        "//Source/common:SNTXPCControlInterface",
-        "//Source/common:SigningIDHelpers",
-    ],
-)
-
-objc_library(
-    name = "SNTCommandAdminMode",
-    srcs = ["Commands/SNTCommandAdminMode.mm"],
-    deps = [
-        ":santactl_cmd",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTXPCControlInterface",
-    ],
-)
-
-objc_library(
     name = "SNTCommandCheckCache",
     srcs = ["Commands/SNTCommandCheckCache.mm"],
     deps = [
@@ -127,6 +67,7 @@ objc_library(
     srcs = ["Commands/SNTCommandDoctor.mm"],
     sdk_frameworks = ["SystemConfiguration"],
     deps = [
+        ":SNTCommandVersion",
         ":santactl_cmd",
         "//Source/common:MOLCertificate",
         "//Source/common:SNTConfigurator",
@@ -253,8 +194,10 @@ objc_library(
 objc_library(
     name = "SNTCommandVersion",
     srcs = ["Commands/SNTCommandVersion.mm"],
+    hdrs = ["Commands/SNTCommandVersion.h"],
     deps = [
         ":santactl_cmd",
+        "//Source/common:MOLCodesignChecker",
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTFileInfo",
@@ -285,25 +228,25 @@ objc_library(
         "SystemConfiguration",
     ],
     deps = [
-        ":SNTCommandAdminMode",
         ":SNTCommandCheckCache",
-        ":SNTCommandCommand",
         ":SNTCommandDoctor",
         ":SNTCommandFileInfo",
         ":SNTCommandFlushCache",
         ":SNTCommandInstall",
         ":SNTCommandInventory",
         ":SNTCommandMetrics",
-        ":SNTCommandMonitorMode",
         ":SNTCommandPrintLog",
         ":SNTCommandRule",
-        ":SNTCommandSandbox",
         ":SNTCommandStatus",
         ":SNTCommandSync",
-        ":SNTCommandTelemetry",
         ":SNTCommandVersion",
         ":santactl_cmd",
         "//Source/common:MOLAuthenticatingURLSession",
+        "@santa_internal//santactl:SNTCommandAdminMode",
+        "@santa_internal//santactl:SNTCommandCommand",
+        "@santa_internal//santactl:SNTCommandMonitorMode",
+        "@santa_internal//santactl:SNTCommandSandbox",
+        "@santa_internal//santactl:SNTCommandTelemetry",
     ] + select({
         "//:opt_build": [],
         "//conditions:default": [
@@ -407,15 +350,6 @@ santa_unit_test(
 )
 
 santa_unit_test(
-    name = "SNTCommandSandboxTest",
-    srcs = ["Commands/SNTCommandSandboxTest.mm"],
-    deps = [
-        ":SNTCommandSandbox",
-        "//Source/common:MOLCodesignChecker",
-    ],
-)
-
-santa_unit_test(
     name = "SNTCommandTest",
     srcs = ["SNTCommandTest.mm"],
     deps = [
@@ -434,7 +368,6 @@ test_suite(
         ":SNTCommandFileInfoTest",
         ":SNTCommandMetricsTest",
         ":SNTCommandRuleTest",
-        ":SNTCommandSandboxTest",
         ":SNTCommandTest",
         ":SNTCommandVersionTest",
     ],

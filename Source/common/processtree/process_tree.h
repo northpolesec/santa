@@ -21,6 +21,8 @@
 #include <functional>
 #include <memory>
 #include <queue>
+#include <string>
+#include <string_view>
 #include <typeinfo>
 #include <vector>
 
@@ -45,10 +47,14 @@ class ProcessTreeTestPeer;
 
 class ProcessTree {
  public:
+  // on_late_insert, if set, runs with mtx_ held for each fork or exec that
+  // IndexInsertedLocked leaves out of the annotation index.
   explicit ProcessTree(std::vector<std::unique_ptr<Annotator>>&& annotators,
-                       uint64_t removal_grace_ticks = 0)
+                       uint64_t removal_grace_ticks = 0,
+                       std::function<void(EventKind)> on_late_insert = nullptr)
       : annotators_(std::move(annotators)),
-        removal_grace_ticks_(removal_grace_ticks) {}
+        removal_grace_ticks_(removal_grace_ticks),
+        on_late_insert_(std::move(on_late_insert)) {}
   ProcessTree(const ProcessTree&) = delete;
   ProcessTree& operator=(const ProcessTree&) = delete;
   ProcessTree(ProcessTree&&) = delete;
@@ -149,9 +155,18 @@ class ProcessTree {
   template <typename T>
   std::optional<std::shared_ptr<const T>> GetAnnotation(struct Pid p) const;
 
-  // Get the fully merged proto form of all annotations on the given process.
+  bool HasAnnotation(struct Pid p, std::string_view name) const;
+
+  // Get the fully merged proto form of all annotations on the given process,
+  // or nullopt if none of them has a proto.
   std::optional<::santa::telemetry::v1::Annotations> ExportAnnotations(
       struct Pid p);
+
+  // True if any live process in the tree carries the named annotation. Backs
+  // the CEL annotation_exists(). A process counts from its insert until its
+  // exit, or the exec that replaces it, is processed. The removal grace does
+  // not extend it.
+  bool AnnotationExists(std::string_view name) const;
 
   // Atomically get the slice of Processes going from the given process "up"
   // to the root. The root process has no parent. N.B. There may be more than
@@ -212,6 +227,29 @@ class ProcessTree {
                                   bool across_exec)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
 
+  // Add (or remove) `p`'s names in annotation_index_. No-op if `p` is
+  // already in that state, so a duplicate event cannot drift the counts.
+  void SetIndexedLocked(Process& p, bool indexed)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
+
+  // Add `delta` to the count of each name that `a` contributes, and erase
+  // a name whose count reaches zero.
+  void CountNamesLocked(const Annotator& a, int delta)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
+
+  // Events older than this mach_time are past the removal grace.
+  uint64_t RemovalCutoffLocked() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
+
+  // Count a newly inserted process in annotation_index_, unless its event is
+  // older than the removal grace. Such an event is a late replay from a client
+  // that lags past the dedup window, so the process it inserts can miss its
+  // removal. The tree keeps it, but does not count it, so a leaked entry cannot
+  // keep annotation_exists() true. A live process whose event arrives this late
+  // also stays uncounted for its whole run, so on_late_insert_ reports each
+  // skip.
+  void IndexInsertedLocked(Process& p, uint64_t timestamp, EventKind kind)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
+
   // Reap deferred removals whose grace has elapsed. Caller must hold mtx_.
   void DrainRemovals() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mtx_);
 
@@ -224,6 +262,10 @@ class ProcessTree {
 
   mutable absl::Mutex mtx_;
   absl::flat_hash_map<const struct Pid, std::shared_ptr<Process>> map_
+      ABSL_GUARDED_BY(mtx_);
+  // Each annotation name carried by a live process, with the number of
+  // processes that carry it. A name is erased when its last carrier retires.
+  absl::flat_hash_map<std::string, uint32_t> annotation_index_
       ABSL_GUARDED_BY(mtx_);
   // Pending removals: pids to erase from map_, each paired with the mach_time
   // of the exit/exec event that scheduled it. An entry is reaped once
@@ -262,6 +304,7 @@ class ProcessTree {
   // DrainRemovals. Injectable so tests can exercise reaping with small
   // synthetic timestamps.
   uint64_t removal_grace_ticks_;
+  const std::function<void(EventKind)> on_late_insert_;
 
   // Test-only seam (empty in production): invoked by HandleFork at the
   // claim->apply boundary — after StepLocked reports the event novel and while
@@ -316,22 +359,34 @@ void ProcessTree::UpdateAnnotation(
     return;
   }
 
-  auto& annotations = it->second->annotations_;
+  Process& proc = *it->second;
+  auto& annotations = proc.annotations_;
   const std::type_index key(typeid(T));
-  const T* current = nullptr;
-  if (auto found = annotations.find(key); found != annotations.end()) {
-    current = dynamic_cast<const T*>(found->second.get());
+  auto found = annotations.find(key);
+  const T* current = found != annotations.end()
+                         ? dynamic_cast<const T*>(found->second.get())
+                         : nullptr;
+
+  std::shared_ptr<const T> next = update(current);
+  if (next == nullptr) {
+    return;
   }
 
-  if (std::shared_ptr<const T> next = update(current); next != nullptr) {
-    annotations.insert_or_assign(key, std::move(next));
+  // A retired process stays out of the index.
+  if (proc.indexed_) {
+    if (found != annotations.end()) {
+      CountNamesLocked(*found->second, -1);
+    }
+    CountNamesLocked(*next, 1);
   }
+  annotations.insert_or_assign(key, std::move(next));
 }
 
 // Create a new tree, ensuring the provided annotations are valid and that
 // backfill is successful.
 absl::StatusOr<std::shared_ptr<ProcessTree>> CreateTree(
-    std::vector<std::unique_ptr<Annotator>> annotations);
+    std::vector<std::unique_ptr<Annotator>> annotations,
+    std::function<void(EventKind)> on_late_insert = nullptr);
 
 // ProcessTokens provide a lifetime based approach to retaining processes
 // in a ProcessTree. When a token is created with a list of pids that may need

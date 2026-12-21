@@ -52,16 +52,44 @@ export function convertEsloggerEvent(input: string): string {
     context.args = exec.args;
   }
 
-  // env: array of "KEY=value" strings → map
+  // env: array of "KEY=value" strings → map. Must match Santa's ExecEnvs.
   if (Array.isArray(exec.env)) {
-    const envs: Record<string, string> = {};
+    const envs = new Map<string, string>();
+    const bare: string[] = [];
     for (const entry of exec.env) {
       const idx = entry.indexOf("=");
-      if (idx !== -1) {
-        envs[entry.slice(0, idx)] = entry.slice(idx + 1);
+      if (idx === -1) {
+        bare.push(entry);
+        continue;
+      }
+      const key = entry.slice(0, idx);
+      const value = entry.slice(idx + 1);
+      const prev = envs.get(key);
+      if (prev === undefined) {
+        envs.set(key, value);
+      } else if (key.startsWith("DYLD_")) {
+        envs.set(key, prev + ":" + value);
       }
     }
-    context.envs = envs;
+    for (const name of bare) {
+      if (!envs.has(name)) {
+        envs.set(name, "SANTA_ENV_VAL_MISSING_PLACEHOLDER");
+      }
+    }
+    context.envs = Object.fromEntries(envs);
+
+    // Must match Santa's ExecEnvValues.
+    const envValues = new Map<string, string[]>();
+    for (const entry of exec.env) {
+      const idx = entry.indexOf("=");
+      const key = idx === -1 ? entry : entry.slice(0, idx);
+      const values = envValues.get(key) ?? [];
+      if (idx !== -1) {
+        values.push(entry.slice(idx + 1));
+      }
+      envValues.set(key, values);
+    }
+    context.env_values = Object.fromEntries(envValues);
   }
 
   // euid from target audit token

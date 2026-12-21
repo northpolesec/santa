@@ -59,14 +59,14 @@ typedef NS_ENUM(NSInteger, SNTTemporaryAdminModeLeaveReason) {
   // restart because the user was no longer a member of the admin group --
   // membership was removed out of band (an administrator, MDM, or another
   // tool). Santa cannot attribute the cause and it is not a sync-server
-  // revocation, so it is reported as REASON_UNSPECIFIED upstream.
+  // revocation, so it is reported upstream with no specific reason.
   SNTTemporaryAdminModeLeaveReasonUnspecified,
 
   // The demotion of an expired session's directory account was abandoned
   // after the bounded retries: the account never resolved (deleted, or
   // off-network the whole time). If the account still exists it RETAINS
-  // admin membership, with nothing tracking it. There is no proto
-  // counterpart yet, so it is reported as REASON_UNSPECIFIED upstream.
+  // admin membership, with nothing tracking it. It is reported upstream with
+  // no specific reason.
   SNTTemporaryAdminModeLeaveReasonDemotionAbandoned,
 };
 

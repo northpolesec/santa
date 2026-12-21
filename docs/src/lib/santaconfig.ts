@@ -197,6 +197,8 @@ confirmed, under every value of this key and in every client mode.`,
         { value: "binary_upload", versionAdded: "2026.7" },
         { value: "package_inventory", versionAdded: "2026.7" },
         { value: "ai_account_inventory", versionAdded: "2026.10" },
+        { value: "file_delete", versionAdded: "2026.11" },
+        { value: "ai_session_scan", versionAdded: "2026.11" },
       ],
       versionAdded: "2026.3",
     },
@@ -251,15 +253,16 @@ confirmed, under every value of this key and in every client mode.`,
       page with more information about that event. This URL will be used for all rules unless overridden by a
       rule-specific option.
 
-This property supports several placeholders in the string that will be replaced before the URL is constructefd
-to be turned into the URL to send them to. The following
-sequences will be replaced in the final URL:
+This property supports several placeholders in the string that will be replaced before the URL is constructed.
+The following sequences will be replaced in the final URL. A placeholder with no value, such as \`%team_id%\` for
+an Apple platform binary, is replaced with an empty string:
 
 | Placeholder                 | Description                                    |
 | --------------------------- | ---------------------------------------------- |
 | %file_identifier%	          | SHA-256 of the file that was blocked |
 | %bundle_or_file_identifier% | SHA-256 of the file that was blocked or the bundle containing it, if available |
 | %file_bundle_id%            | The bundle ID that this binary is part of, if any |
+| %application_name%          | The name shown in the block dialog: the bundle name, or the file name if there is no bundle name or Santa couldn't verify that the bundle name belongs to the file that ran. The developer chooses the bundle name, so don't use it to identify an app |
 | %team_id%                   | The team ID that signed this binary, if any |
 | %signing_id%                | The signing ID of this binary, if any |
 | %cdhash%                    | The binary's CDHash, if any |
@@ -285,7 +288,8 @@ sequences will be replaced in the final URL:
       overridden by a rule-specific option.
 
 This property supports several placeholders in the string that will be replaced before the URL is constructed.
-The following sequences will be replaced in the final URL:
+The following sequences will be replaced in the final URL. A placeholder with no value is replaced with an empty
+string:
 
 | Placeholder        | Description                                              |
 | ------------------ | -------------------------------------------------------- |

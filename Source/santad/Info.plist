@@ -17,6 +17,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Santa Endpoint Security Extension</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>North Pole Security, Inc.</string>
 	<key>NSSystemExtensionUsageDescription</key>

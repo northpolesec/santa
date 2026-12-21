@@ -22,28 +22,31 @@
 
 #include "Source/common/cel/Activation.h"
 #include "Source/common/cel/CELPlanCache.h"
-#include "Source/common/cel/CELProtoTraits.h"
+#include "Source/common/cel/CELV1.h"
 #include "Source/common/cel/Evaluator.h"
 #include "absl/status/statusor.h"
 #include "google/protobuf/arena.h"
 
 using santa::cel::CELPlanCache;
+using santa::cel::CELV1;
 using santa::cel::Evaluator;
 using santa::cel::PlanPtr;
 
 namespace {
-std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std::string& teamID) {
-  using ExecutableFileT = santa::cel::CELProtoTraits<true>::ExecutableFileT;
-  using AncestorT = santa::cel::CELProtoTraits<true>::AncestorT;
-  using FileDescriptorT = santa::cel::CELProtoTraits<true>::FileDescriptorT;
+std::unique_ptr<santa::cel::Activation<santa::cel::CELV1>> MakeActivationWithTeamID(
+    const std::string& teamID) {
+  using ExecutableFileT = santa::cel::CELV1::ExecutableFileT;
   auto f = std::make_unique<ExecutableFileT>();
   f->set_team_id(teamID);
-  return std::make_unique<santa::cel::Activation<true>>(
+  return std::make_unique<santa::cel::Activation<santa::cel::CELV1>>(
       std::move(f),
       ^std::vector<std::string>() {
         return {};
       },
       ^std::map<std::string, std::string>() {
+        return {};
+      },
+      ^std::map<std::string, std::vector<std::string>>() {
         return {};
       },
       ^uid_t() {
@@ -54,12 +57,6 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
       },
       ^std::string() {
         return "";
-      },
-      ^std::vector<AncestorT>() {
-        return {};
-      },
-      ^std::vector<FileDescriptorT>() {
-        return {};
       });
 }
 }  // namespace
@@ -68,11 +65,11 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 @end
 
 @implementation CELPlanCacheTest {
-  std::unique_ptr<Evaluator<true>> _ev;
+  std::unique_ptr<Evaluator<CELV1>> _ev;
 }
 
 - (void)setUp {
-  auto ev = Evaluator<true>::Create();
+  auto ev = Evaluator<CELV1>::Create();
   XCTAssertTrue(ev.ok());
   _ev = std::move(*ev);
 }
@@ -80,7 +77,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 // Second GetOrCompile of the same text returns the SAME CompiledCELPlan
 // (pointer identity) — i.e. a cache hit, no recompile.
 - (void)testHitReturnsSamePlan {
-  CELPlanCache<true> cache(_ev.get(), 128);
+  CELPlanCache<CELV1> cache(_ev.get(), 128);
   const std::string expr = "target.team_id == 'EQHXZ8M8AV'";
 
   absl::StatusOr<PlanPtr> a = cache.GetOrCompile(expr);
@@ -95,7 +92,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 
 // Distinct texts produce distinct plans.
 - (void)testDistinctExprsDistinctPlans {
-  CELPlanCache<true> cache(_ev.get(), 128);
+  CELPlanCache<CELV1> cache(_ev.get(), 128);
   auto a = cache.GetOrCompile("target.team_id == 'AAAAAAAAAA'");
   auto b = cache.GetOrCompile("target.team_id == 'BBBBBBBBBB'");
   XCTAssertTrue(a.ok());
@@ -106,7 +103,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 
 // A syntactically invalid expression returns an error status, not a crash.
 - (void)testInvalidExprReturnsError {
-  CELPlanCache<true> cache(_ev.get(), 128);
+  CELPlanCache<CELV1> cache(_ev.get(), 128);
   auto r = cache.GetOrCompile("this is not (valid CEL");
   XCTAssertFalse(r.ok());
   XCTAssertEqual(cache.Size(), (uint64_t)0);  // nothing cached on failure
@@ -116,7 +113,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 // after the cache is cleared mid-flight. Proves the bundle refcount, not the
 // cache, governs lifetime — no use-after-free.
 - (void)testPlanUsableAfterClear {
-  CELPlanCache<true> cache(_ev.get(), 128);
+  CELPlanCache<CELV1> cache(_ev.get(), 128);
   auto r = cache.GetOrCompile("target.team_id == 'TESTTEAMID'");
   XCTAssertTrue(r.ok());
   PlanPtr held = *r;
@@ -134,7 +131,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 // Exceeding the cap drains the cache (SantaCache drains all on overflow), so
 // Size never exceeds the cap.
 - (void)testDrainWhenFull {
-  CELPlanCache<true> cache(_ev.get(), /*maxSize=*/4);
+  CELPlanCache<CELV1> cache(_ev.get(), /*maxSize=*/4);
   for (int i = 0; i < 20; i++) {
     std::string expr = "target.team_id == 'ID" + std::to_string(i) + "'";
     auto r = cache.GetOrCompile(expr);
@@ -150,7 +147,7 @@ std::unique_ptr<santa::cel::Activation<true>> MakeActivationWithTeamID(const std
 // no crash/UAF and every returned plan is valid. Models the ES-worker-thread
 // concurrency the cache runs under.
 - (void)testConcurrentGetOrCompile {
-  CELPlanCache<true> cache(_ev.get(), /*maxSize=*/8);
+  CELPlanCache<CELV1> cache(_ev.get(), /*maxSize=*/8);
   constexpr int kThreads = 8;
   constexpr int kItersPerThread = 2000;
   std::atomic<int> failures{0};

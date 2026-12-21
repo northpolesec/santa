@@ -30,6 +30,7 @@
 #include "Source/common/es/EnrichedTypes.h"
 #include "Source/common/es/Message.h"
 #include "Source/common/faa/WatchItems.h"
+#include "Source/common/processtree/annotations/configured.h"
 #include "Source/common/processtree/annotations/originator.h"
 #include "Source/common/processtree/process_tree.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
@@ -43,8 +44,8 @@
 #import "Source/santad/SNTPolicyProcessor.h"
 #import "Source/santad/SNTTimedRuleKills.h"
 #include "Source/santad/SignalScanner.h"
-#include "Source/santad/SleighLauncher.h"
 #include "Source/santad/TTYWriter.h"
+#include "Source/santad/TelemetryExporter.h"
 
 using santa::AuthResultCache;
 using santa::Enricher;
@@ -52,7 +53,7 @@ using santa::Logger;
 using santa::Metrics;
 using santa::PrefixTree;
 using santa::SignalScanner;
-using santa::SleighLauncher;
+using santa::TelemetryExporter;
 using santa::TTYWriter;
 using santa::WatchItems;
 
@@ -154,6 +155,8 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator* configurator,
   std::shared_ptr<santa::santad::process_tree::ProcessTree> process_tree;
   std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>> annotators;
 
+  annotators.emplace_back(std::make_unique<santa::santad::process_tree::ConfiguredAnnotator>());
+
   // CELAnnotator is deliberately absent: it inherits via Annotator::Propagate,
   // which the tree drives from the annotation already on the ancestor, so it
   // needs no entry here.
@@ -165,7 +168,17 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator* configurator,
     }
   }
 
-  auto tree_status = santa::santad::process_tree::CreateTree(std::move(annotators));
+  SNTMetricCounter* late_inserts =
+      [metric_set counterWithName:@"/santa/process_tree/late_insert_count"
+                       fieldNames:@[ @"event" ]
+                         helpText:@"Fork and exec events older than the removal grace. "
+                                  @"annotation_exists() never counts their processes."];
+  auto tree_status = santa::santad::process_tree::CreateTree(
+      std::move(annotators), [late_inserts](santa::santad::process_tree::EventKind kind) {
+        [late_inserts incrementForFieldValues:@[
+          kind == santa::santad::process_tree::EventKind::kFork ? @"fork" : @"exec"
+        ]];
+      });
   if (!tree_status.ok()) {
     LOGE(@"Failed to create process tree: %@", @(tree_status.status().ToString().c_str()));
     exit(EXIT_FAILURE);
@@ -196,10 +209,7 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator* configurator,
   uint64_t spool_flush_timeout_ms = [configurator spoolDirectoryEventMaxFlushTimeSec] * 1000;
   uint32_t telemetry_export_frequency_secs = [configurator telemetryExportIntervalSec];
 
-  // Signal scanner: runs a Sleigh signal scan over each closed telemetry spool file using the
-  // synced detection signals, persists the resulting reports, and attempts an immediate upload.
   std::shared_ptr<SignalScanner> signal_scanner = SignalScanner::Create(
-      SleighLauncher::Create(std::string(SleighLauncher::kDefaultSleighPath)),
       [configurator telemetryExportTimeoutSec], ^(NSArray<SNTStoredSignalReport*>* reports) {
         // Persist first so the reports survive an upload failure (and a later sync re-tries).
         // Storage deduplicates repeated firings of the same signal; only the stored subset is
@@ -214,7 +224,7 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator* configurator,
   signal_scanner->SetSignals([rule_table retrieveAllSignals]);
 
   std::shared_ptr<::Logger> logger = Logger::Create(
-      esapi, SleighLauncher::Create(std::string(SleighLauncher::kDefaultSleighPath)),
+      esapi, TelemetryExporter::Create(),
       ^SNTExportConfiguration*() {
         return [configurator exportConfig];
       },

@@ -21,6 +21,9 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigState.h"
 #import "Source/common/SNTConfigurator.h"
+#import "Source/common/SNTKVOManager.h"
+#import "Source/common/SNTProcessAnnotator.h"
+#include "Source/common/processtree/SNTEndpointSecurityAdapter.h"
 
 typedef BOOL (^StateFileAccessAuthorizer)(void);
 
@@ -1209,6 +1212,26 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
   XCTAssertEqualObjects(cfg.bannedUSBBlockMessage, @"Profile banned");
 }
 
+- (void)testEmptySyncedRemovableMediaActionFallsBackToProfile {
+  NSString* plistPath =
+      [NSString stringWithFormat:@"%@/removable-media-action.plist", self.testDir];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  [cfg.configState removeObjectForKey:@"EncryptedRemovableMediaAction"];
+  cfg.configState[@"RemovableMediaAction"] = @"Block";
+
+  [cfg setSyncServerRemovableMediaAction:@"Remount"];
+  [cfg setSyncServerRemovableMediaRemountFlags:@[ @"rdonly" ]];
+  [cfg setSyncServerEncryptedRemovableMediaAction:@"Remount"];
+  [cfg setSyncServerEncryptedRemovableMediaRemountFlags:@[ @"noexec" ]];
+
+  [cfg setSyncServerRemovableMediaAction:@""];
+  [cfg setSyncServerEncryptedRemovableMediaAction:@""];
+  XCTAssertNil(cfg.syncState[@"RemovableMediaRemountFlags"]);
+  XCTAssertNil(cfg.syncState[@"EncryptedRemovableMediaRemountFlags"]);
+  XCTAssertEqual(cfg.removableMediaAction, SNTRemovableMediaActionBlock);
+  XCTAssertEqual(cfg.encryptedRemovableMediaAction, SNTRemovableMediaActionBlock);
+}
+
 - (void)testSyncedUSBBlockMessagesSurviveARestart {
   NSString* plistPath =
       [NSString stringWithFormat:@"%@/usb-block-messages-restart.plist", self.testDir];
@@ -1365,6 +1388,95 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
 
   [cfg removeObserver:observer forKeyPath:@"executableIntegrityPolicy" context:NULL];
   [self.fileMgr removeItemAtPath:plistPath error:nil];
+}
+
+- (void)testProcessAnnotatorsSurviveRestartAndAnEmptyListClearsThem {
+  NSString* plistPath = [self.testDir stringByAppendingPathComponent:@"process-annotators.plist"];
+  SNTConfigurator* writer = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  [writer setSyncServerProcessAnnotators:@[
+    [[SNTProcessAnnotator alloc]
+        initWithName:@"session:{id}"
+          identities:@[ [SNTProcessAnnotator
+                         identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                    value:@"TEAM:agent"] ]
+         propagation:santa::ProcessAnnotatorPropagation::kForkAndExec
+              pidEnv:@"AGENT_PID"
+          decorators:@{@"id" : @"SESSION_ID"}]
+  ]];
+  SNTConfigurator* restarted = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  NSArray<SNTProcessAnnotator*>* values = restarted.processAnnotators;
+  XCTAssertEqual(values.count, 1, @"The stored annotator list survives a daemon restart");
+  XCTAssertEqualObjects(values.firstObject.name, @"session:{id}");
+  XCTAssertEqualObjects(
+      values.firstObject.identities,
+      (@[ [SNTProcessAnnotator identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                          value:@"TEAM:agent"] ]));
+  XCTAssertEqual(values.firstObject.propagation, santa::ProcessAnnotatorPropagation::kForkAndExec);
+  XCTAssertEqualObjects(values.firstObject.pidEnv, @"AGENT_PID");
+  XCTAssertEqualObjects(values.firstObject.decorators, (@{@"id" : @"SESSION_ID"}));
+  [restarted setSyncServerProcessAnnotators:@[]];
+  XCTAssertEqualObjects(restarted.processAnnotators, @[]);
+  SNTConfigurator* cleared = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  XCTAssertEqualObjects(cleared.processAnnotators, @[],
+                        @"An empty preflight list stays empty after restart");
+}
+
+- (void)testProcessAnnotationScansOnlyRunWhenTheStoredListChanges {
+  NSString* plistPath = [self.testDir stringByAppendingPathComponent:@"annotator-scans.plist"];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  SNTProcessAnnotator* first =
+      [[SNTProcessAnnotator alloc] initWithName:@"first"
+                                     identities:@[]
+                                    propagation:santa::ProcessAnnotatorPropagation::kForkAndExec
+                                         pidEnv:@""
+                                     decorators:@{}];
+  SNTProcessAnnotator* second =
+      [[SNTProcessAnnotator alloc] initWithName:@"second"
+                                     identities:@[]
+                                    propagation:santa::ProcessAnnotatorPropagation::kForkAndExec
+                                         pidEnv:@""
+                                     decorators:@{}];
+  [cfg setSyncServerProcessAnnotators:@[ first ]];
+  dispatch_queue_t queue = dispatch_queue_create("annotator-scan-test", DISPATCH_QUEUE_SERIAL);
+  __block int scans = 0;
+  dispatch_block_t scan =
+      santa::santad::process_tree::MakeProcessAnnotationScanCallback(cfg, queue, ^{
+        ++scans;
+      });
+  SNTKVOManager* observer = [[SNTKVOManager alloc] initWithObject:cfg
+                                                         selector:@selector(processAnnotators)
+                                                             type:[NSArray class]
+                                                         callback:^(NSArray* old, NSArray* value) {
+                                                           scan();
+                                                         }];
+  void (^checkScans)(int) = ^(int expected) {
+    XCTestExpectation* drained = [self expectationWithDescription:@"scan queue drained"];
+    dispatch_async(queue, ^{
+      [drained fulfill];
+    });
+    [self waitForExpectations:@[ drained ] timeout:5];
+    XCTAssertEqual(scans, expected, @"Only a changed stored list starts a scan");
+  };
+
+  scan();
+  checkScans(1);
+  NSData* startupData = cfg.processAnnotatorsData;
+  [cfg setSyncServerProcessAnnotators:@[ first ]];
+  XCTAssertNotEqual(startupData, cfg.processAnnotatorsData);
+  checkScans(1);
+  [cfg setSyncServerProcessAnnotators:@[ second ]];
+  checkScans(2);
+  [cfg setSyncServerProcessAnnotators:@[]];
+  [cfg setSyncServerProcessAnnotators:@[]];
+  checkScans(3);
+  [cfg setSyncServerProcessAnnotators:nil];
+  [cfg setSyncServerProcessAnnotators:nil];
+  checkScans(4);
+  [cfg setSyncServerProcessAnnotators:@[ first ]];
+  [cfg setSyncServerProcessAnnotators:@[ second ]];
+  checkScans(6);
+  santa::santad::process_tree::PublishProcessAnnotators(nil);
+  (void)observer;
 }
 
 // Fails if kExecutableIntegrityPolicyKey is missing from _syncServerKeyTypes as

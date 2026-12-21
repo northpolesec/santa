@@ -32,8 +32,7 @@ namespace cel {
 // A compiled CEL plan bundled with the arena it references. The arena holds
 // constant-folding data the CelExpression points into, so it MUST outlive the
 // expression: arena is declared FIRST so it is destroyed LAST (members destruct
-// in reverse declaration order). Mirrors celFallbackArena_/celFallbackRules_ in
-// SNTPolicyProcessor.
+// in reverse declaration order).
 struct CompiledCELPlan {
   std::unique_ptr<google::protobuf::Arena> arena;
   std::unique_ptr<::google::api::expr::runtime::CelExpression> expression;
@@ -56,12 +55,12 @@ using PlanPtr = std::shared_ptr<const CompiledCELPlan>;
 // all entries when full (LRU is planned separately). No invalidation is needed
 // or wired — a plan is a pure function of (text, evaluator) and the evaluator
 // is fixed for the process lifetime, so a cached plan is never stale.
-template <bool IsV2>
+template <typename F>
 class CELPlanCache {
  public:
   // evaluator must outlive this cache (owned by the caller, e.g.
   // SNTPolicyProcessor). maxSize is the entry cap (see kCELPlanCacheMaxSize).
-  CELPlanCache(Evaluator<IsV2>* evaluator, uint64_t maxSize)
+  CELPlanCache(Evaluator<F>* evaluator, uint64_t maxSize)
       : evaluator_(evaluator), cache_(maxSize) {}
 
   CELPlanCache(const CELPlanCache&) = delete;
@@ -95,7 +94,7 @@ class CELPlanCache {
   uint64_t Size() const { return cache_.count(); }
 
  private:
-  Evaluator<IsV2>* evaluator_;  // non-owning; must outlive this cache
+  Evaluator<F>* evaluator_;  // non-owning; must outlive this cache
   SantaCache<std::string, PlanPtr> cache_;
 };
 

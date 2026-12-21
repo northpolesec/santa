@@ -1,6 +1,6 @@
 load("@rules_apple//apple:macos.bzl", "macos_command_line_application")
 load("@rules_cc//cc:defs.bzl", "objc_library")
-load("//:helper.bzl", "SANTA_MINIMUM_OS_VERSION")
+load("//:helper.bzl", "SANTA_MINIMUM_OS_VERSION", "santa_unit_test")
 
 licenses(["notice"])
 
@@ -42,4 +42,23 @@ macos_command_line_application(
     version = "//:version",
     visibility = ["//:santa_package_group"],
     deps = [":santabs_lib"],
+)
+
+santa_unit_test(
+    name = "SNTBundleServiceTest",
+    srcs = ["SNTBundleServiceTest.mm"],
+    deps = [
+        ":santabs_lib",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTStoredExecutionEvent",
+        "@OCMock",
+    ],
+)
+
+test_suite(
+    name = "unit_tests",
+    tests = [
+        ":SNTBundleServiceTest",
+    ],
+    visibility = ["//:santa_package_group"],
 )

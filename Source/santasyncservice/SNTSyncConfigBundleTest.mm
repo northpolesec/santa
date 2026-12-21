@@ -21,6 +21,7 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigBundle.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/SNTProcessAnnotator.h"
 #import "Source/common/SNTTemporaryAdminPolicy.h"
 #import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #import "Source/santasyncservice/SNTSyncState.h"
@@ -62,6 +63,7 @@
 @property NSArray<NSString*>* pushTokenChain;
 @property NSArray<NSString*>* telemetryFilterExpressions;
 @property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSArray<SNTProcessAnnotator*>* processAnnotators;
 @property NSNumber* fullSyncInterval;
 @property NSNumber* pushNotificationsFullSyncInterval;
 @property NSNumber* clearSyncStateBeforeApply;
@@ -112,6 +114,24 @@
   XCTAssertNil(bundle.networkExtensionSettings);
   XCTAssertNil(bundle.telemetryFilterExpressions);
   XCTAssertNil(bundle.celFallbackRules);
+}
+
+- (void)testProcessAnnotatorsPassFromPreflightToDaemon {
+  SNTSyncState* syncState = [[SNTSyncState alloc] init];
+  syncState.processAnnotators = @[ [[SNTProcessAnnotator alloc]
+      initWithName:@"session:{id}"
+        identities:@[ [SNTProcessAnnotator
+                       identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                  value:@"TEAM:agent"] ]
+       propagation:santa::ProcessAnnotatorPropagation::kForkAndExec
+            pidEnv:@"AGENT_PID"
+        decorators:@{@"id" : @"SESSION_ID"}] ];
+  SNTConfigBundle* bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.processAnnotators.firstObject.name, @"session:{id}");
+  XCTAssertEqualObjects(bundle.processAnnotators.firstObject.decorators,
+                        (@{@"id" : @"SESSION_ID"}));
+  syncState.processAnnotators = @[];
+  XCTAssertEqualObjects(PostflightConfigBundle(syncState).processAnnotators, @[]);
 }
 
 - (void)testPostflightConfigBundle {

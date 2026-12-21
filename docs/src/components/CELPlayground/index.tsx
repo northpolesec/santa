@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import Editor, { type Monaco } from "@monaco-editor/react";
-import type { editor } from "monaco-editor";
+import Editor from "@monaco-editor/react";
 import { useColorMode } from "@docusaurus/theme-common";
 import { registerCELLanguage } from "./autocompletion";
 import { VARIABLES } from "./constants";
@@ -239,7 +238,7 @@ export default function CELPlayground() {
                 <span className="text-xs text-muted-foreground">
                   {result.cacheable
                     ? "(expression only uses static target fields)"
-                    : "(expression depends on the execution context or the time: args, envs, euid, cwd, ancestors, today(), now() or policy_for_range())"}
+                    : "(expression depends on the execution context or the time: args, envs, env_values, euid, cwd, ancestors, today(), now() or policy_for_range())"}
                 </span>
               </div>
               {result.evaluatedAt && (

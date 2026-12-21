@@ -187,6 +187,34 @@
                         @"si=SNT%3As.n.t&ch=abc&un=my_un");
 }
 
+- (void)testEventDetailURLApplicationName {
+  SNTStoredExecutionEvent* se = [[SNTStoredExecutionEvent alloc] init];
+  se.filePath = @"/Applications/My App.app/Contents/MacOS/my-app";
+  se.fileBundleName = @"My App";
+  NSString* url = @"http://localhost?an=%application_name%";
+
+  XCTAssertEqualObjects([SNTBlockMessage eventDetailURLForEvent:se customURL:url].absoluteString,
+                        @"http://localhost?an=My%20App");
+
+  // A vendor-unmatched read may have taken the name from a different file, so the file name is
+  // used and the URL is not withheld.
+  se.identityUnverified = YES;
+  XCTAssertEqualObjects([SNTBlockMessage eventDetailURLForEvent:se customURL:url].absoluteString,
+                        @"http://localhost?an=my-app");
+
+  se.identityUnverified = NO;
+  se.fileBundleName = nil;
+  XCTAssertEqualObjects([SNTBlockMessage eventDetailURLForEvent:se customURL:url].absoluteString,
+                        @"http://localhost?an=my-app");
+
+  se.fileBundleName = @"..";
+  XCTAssertEqualObjects(
+      [SNTBlockMessage eventDetailURLForEvent:se
+                                    customURL:@"http://localhost/a/%application_name%/b"]
+          .absoluteString,
+      @"http://localhost/a//b");
+}
+
 - (void)testEventDetailURLForFileAccessEvent {
   SNTStoredFileAccessEvent* fae = [[SNTStoredFileAccessEvent alloc] init];
 
@@ -291,8 +319,9 @@
 
   se.fileSHA256 = @"my_fi";
 
-  NSString* url = @"http://localhost?fi=%file_identifier%";
-  NSString* wantUrl = @"http://localhost?fi=my_fi";
+  // %cdhash% starts with a valid escape (%cd), so a leftover would decode to a stray byte.
+  NSString* url = @"http://localhost?fi=%file_identifier%&ti=%team_id%&ch=%cdhash%";
+  NSString* wantUrl = @"http://localhost?fi=my_fi&ti=&ch=";
 
   NSURL* gotUrl = [SNTBlockMessage eventDetailURLForEvent:se customURL:url];
 

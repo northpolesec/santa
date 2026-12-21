@@ -31,7 +31,7 @@ background and periodically triggers a sync.
 A single sync is split into multiple stages, each responsible for something
 different and the stages run in order:
 
-<div class="text--center">
+<div className="text--center">
 
 ```mermaid
 flowchart LR

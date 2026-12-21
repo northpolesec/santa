@@ -17,11 +17,15 @@
 #import <dispatch/dispatch.h>
 
 #import "Source/common/MOLXPCConnection.h"
+#import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTSyncConstants.h"
 #import "Source/common/SNTXPCControlInterface.h"
+#import "Source/santasyncservice/SNTPushClientFCM.h"
 #import "Source/santasyncservice/SNTPushNotifications.h"
 #import "Source/santasyncservice/SNTSyncManager.h"
+#import "Source/santasyncservice/SNTSyncPreflight.h"
 #import "Source/santasyncservice/SNTSyncState.h"
+#import "Source/santasyncservice/SyncV2.h"
 
 // Test category to access private properties for testing
 @interface SNTSyncManager (TestAccess)
@@ -30,10 +34,22 @@
 @property NSUInteger persistedFullSyncInterval;
 @property(nonatomic) BOOL reachable;
 @property(nonatomic) BOOL hasInitialPathState;
+@property id<SNTPushNotificationsClientDelegate> pushNotifications;
 - (void)rescheduleTimerQueue:(dispatch_source_t)timerQueue secondsFromNow:(uint64_t)seconds;
 - (dispatch_source_t)createSyncTimerWithBlock:(void (^)(void))block;
 - (void)handlePathReachable:(BOOL)reachable;
+- (SNTSyncState*)createSyncStateWithStatus:(SNTSyncStatusType*)status;
 @end
+
+// The sync version the manager must choose when the daemon replies `daemonReply`
+// to isSyncV2Enabled:. A build without sync v2 always uses v1.
+static BOOL ExpectedIsSyncV2(BOOL daemonReply) {
+#ifdef SANTA_FORCE_SYNC_V2
+  return santa::syncv2::Supported();
+#else
+  return daemonReply && santa::syncv2::Supported();
+#endif
+}
 
 @interface SNTSyncManagerTest : XCTestCase
 @end
@@ -214,6 +230,171 @@
   XCTAssertEqual(sm.persistedFullSyncInterval, kDefaultFullSyncInterval);
 }
 
+#pragma mark - Sync version
+
+// Returns a configurator class mock with the settings a sync state needs. Call
+// stopMocking on it when done.
+- (id)mockConfiguratorForSyncBaseURL:(NSString*)syncBaseURL {
+  id config = OCMClassMock([SNTConfigurator class]);
+  OCMStub([config configurator]).andReturn(config);
+  OCMStub([config syncBaseURL]).andReturn([NSURL URLWithString:syncBaseURL]);
+  OCMStub([config machineID]).andReturn(@"50C7E1EB-2EF5-42D4-A084-A7966FC45A95");
+  return config;
+}
+
+- (SNTSyncState*)syncStateWithBaseURL:(NSString*)syncBaseURL
+                          daemonReply:(BOOL)daemonReply
+                               status:(SNTSyncStatusType*)status {
+  id config = [self mockConfiguratorForSyncBaseURL:syncBaseURL];
+  id conn = OCMClassMock([MOLXPCConnection class]);
+  id rop = OCMProtocolMock(@protocol(SNTDaemonControlXPC));
+  OCMStub([conn synchronousRemoteObjectProxy]).andReturn(rop);
+  OCMStub([rop isSyncV2Enabled:OCMOCK_ANY]).andDo(^(NSInvocation* inv) {
+    void (^block)(BOOL);
+    [inv getArgument:&block atIndex:2];
+    block(daemonReply);
+  });
+
+  SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:conn];
+  SNTSyncState* syncState = [sm createSyncStateWithStatus:status];
+  [config stopMocking];
+  return syncState;
+}
+
+- (BOOL)syncStateIsSyncV2WithDaemonReply:(BOOL)daemonReply {
+  SNTSyncState* syncState = [self syncStateWithBaseURL:@"https://sync.example.com/"
+                                           daemonReply:daemonReply
+                                                status:NULL];
+  XCTAssertNotNil(syncState);
+  return syncState.isSyncV2;
+}
+
+- (void)testSyncStateUsesSyncV2WhenDaemonEnablesIt {
+  XCTAssertEqual([self syncStateIsSyncV2WithDaemonReply:YES], ExpectedIsSyncV2(YES));
+}
+
+- (void)testSyncStateUsesSyncV1WhenDaemonDisablesIt {
+  XCTAssertEqual([self syncStateIsSyncV2WithDaemonReply:NO], ExpectedIsSyncV2(NO));
+}
+
+- (void)testSyncStateForPinnedDomainNeedsSyncV2 {
+  SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
+  SNTSyncState* syncState = [self syncStateWithBaseURL:@"https://example.workshop.cloud/"
+                                           daemonReply:YES
+                                                status:&status];
+  if (santa::syncv2::Supported()) {
+    XCTAssertNotNil(syncState);
+    XCTAssertTrue(syncState.isSyncV2);
+    XCTAssertEqual(status, SNTSyncStatusTypeUnknown);
+  } else {
+    XCTAssertNil(syncState);
+    XCTAssertEqual(status, SNTSyncStatusTypeSyncV2Unsupported);
+  }
+}
+
+// Runs a v1 preflight with santad enabling sync v2. A response with a push token chain starts the
+// upgrade when the build supports it.
+- (SNTSyncState*)runUpgradingPreflightRequesting:(SNTSyncType)requestSyncType
+                                        response:(NSString*)json {
+  id config = [self mockConfiguratorForSyncBaseURL:@"https://sync.example.com/"];
+
+  SNTSyncState* syncState = [[SNTSyncState alloc] init];
+  syncState.syncBaseURL = [NSURL URLWithString:@"https://sync.example.com/"];
+  syncState.machineID = @"50C7E1EB-2EF5-42D4-A084-A7966FC45A95";
+  syncState.isSyncV2 = NO;
+
+  syncState.daemonConn = OCMClassMock([MOLXPCConnection class]);
+  id rop = OCMProtocolMock(@protocol(SNTDaemonControlXPC));
+  OCMStub([syncState.daemonConn synchronousRemoteObjectProxy]).andReturn(rop);
+  OCMStub([syncState.daemonConn remoteObjectProxy]).andReturn(rop);
+  OCMStub([rop syncTypeRequired:([OCMArg invokeBlockWithArgs:OCMOCK_VALUE(requestSyncType), nil])]);
+  OCMStub([rop isSyncV2Enabled:([OCMArg invokeBlockWithArgs:@YES, nil])]);
+  // The v2 preflight waits for this reply, so answer it at once.
+  OCMStub([rop networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:@{}, nil])]);
+
+  NSData* body = [json dataUsingEncoding:NSUTF8StringEncoding];
+  NSHTTPURLResponse* resp = [[NSHTTPURLResponse alloc] initWithURL:syncState.syncBaseURL
+                                                        statusCode:200
+                                                       HTTPVersion:@"HTTP/1.1"
+                                                      headerFields:nil];
+  syncState.session = OCMClassMock([NSURLSession class]);
+  OCMStub([syncState.session
+      dataTaskWithRequest:OCMOCK_ANY
+        completionHandler:([OCMArg invokeBlockWithArgs:body, resp, [NSNull null], nil])]);
+
+  XCTAssertTrue([[[SNTSyncPreflight alloc] initWithState:syncState] sync]);
+
+  [config stopMocking];
+  return syncState;
+}
+
+- (void)testPreflightUpgradesToSyncV2OnlyWhenSupported {
+  SNTSyncState* syncState =
+      [self runUpgradingPreflightRequesting:SNTSyncTypeNormal
+                                   response:@"{\"push_issuer_token\": \"issuer-jwt\", "
+                                            @"\"push_token\": \"push-jwt\"}"];
+  XCTAssertEqual(syncState.isSyncV2, santa::syncv2::Supported());
+}
+
+- (void)testPreflightUpgradeKeepsCleanAllRequest {
+  SNTSyncState* syncState =
+      [self runUpgradingPreflightRequesting:SNTSyncTypeCleanAll
+                                   response:@"{\"push_issuer_token\": \"issuer-jwt\", "
+                                            @"\"push_token\": \"push-jwt\", "
+                                            @"\"sync_type\": \"CLEAN\"}"];
+  XCTAssertEqual(syncState.isSyncV2, santa::syncv2::Supported());
+  XCTAssertEqual(syncState.syncType, SNTSyncTypeCleanAll);
+}
+
+#pragma mark - Push client
+
+- (void)testPushNotificationStatusIsNATSForAnyClientButFCM {
+  SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
+  __block SNTPushNotificationStatus status = SNTPushNotificationStatusUnknown;
+
+  id<SNTPushNotificationsClientDelegate> client =
+      OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  OCMStub([client isConnected]).andReturn(YES);
+  sm.pushNotifications = client;
+  [sm pushNotificationStatus:^(SNTPushNotificationStatus s) {
+    status = s;
+  }];
+  XCTAssertEqual(status, SNTPushNotificationStatusConnectedNATS);
+
+  id fcm = OCMClassMock([SNTPushClientFCM class]);
+  OCMStub([fcm isConnected]).andReturn(YES);
+  sm.pushNotifications = fcm;
+  [sm pushNotificationStatus:^(SNTPushNotificationStatus s) {
+    status = s;
+  }];
+  XCTAssertEqual(status, SNTPushNotificationStatusConnected);
+  [fcm stopMocking];
+}
+
+- (void)testPushNotificationServerAddressOnlyForClientsOtherThanFCM {
+  SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
+  __block NSString* address = @"unset";
+
+  id<SNTPushNotificationsClientDelegate> client =
+      OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  OCMStub([client isConnected]).andReturn(YES);
+  OCMStub([client pushServer]).andReturn(@"push.example.com");
+  sm.pushNotifications = client;
+  [sm pushNotificationServerAddress:^(NSString* a) {
+    address = a;
+  }];
+  XCTAssertEqualObjects(address, @"push.example.com");
+
+  id fcm = OCMClassMock([SNTPushClientFCM class]);
+  OCMStub([fcm isConnected]).andReturn(YES);
+  sm.pushNotifications = fcm;
+  [sm pushNotificationServerAddress:^(NSString* a) {
+    address = a;
+  }];
+  XCTAssertNil(address);
+  [fcm stopMocking];
+}
+
 #pragma mark - Reachability
 
 - (void)testReachabilityBaselineSatisfiedDoesNotTriggerSync {
@@ -224,7 +405,7 @@
   id mockConnection = OCMClassMock([MOLXPCConnection class]);
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:mockConnection];
   id syncManagerMock = OCMPartialMock(sm);
-  OCMReject([syncManagerMock sync]);
+  OCMReject([(SNTSyncManager*)syncManagerMock sync]);
 
   [sm handlePathReachable:YES];
 
@@ -239,12 +420,12 @@
   id mockConnection = OCMClassMock([MOLXPCConnection class]);
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:mockConnection];
   id syncManagerMock = OCMPartialMock(sm);
-  OCMExpect([syncManagerMock sync]);
+  OCMExpect([(SNTSyncManager*)syncManagerMock sync]);
 
   [sm handlePathReachable:NO];   // baseline: offline
   [sm handlePathReachable:YES];  // network restored
 
-  OCMVerify([syncManagerMock sync]);
+  OCMVerify([(SNTSyncManager*)syncManagerMock sync]);
   [syncManagerMock stopMocking];
 }
 
@@ -254,7 +435,7 @@
   id mockConnection = OCMClassMock([MOLXPCConnection class]);
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:mockConnection];
   id syncManagerMock = OCMPartialMock(sm);
-  OCMReject([syncManagerMock sync]);
+  OCMReject([(SNTSyncManager*)syncManagerMock sync]);
 
   [sm handlePathReachable:YES];  // baseline: online
   [sm handlePathReachable:YES];  // still online

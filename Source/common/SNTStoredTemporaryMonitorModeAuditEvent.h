@@ -52,7 +52,7 @@ typedef NS_ENUM(NSInteger, SNTTemporaryMonitorModeLeaveReason) {
   // A still-valid session's effect could not be re-applied at daemon restart.
   // Not reachable for temporary Monitor Mode (its effect is always re-applied
   // on restart); defined for symmetry with the shared TimedSyncSession restart
-  // path. Reported as REASON_UNSPECIFIED upstream.
+  // path. Reported upstream with no specific reason.
   SNTTemporaryMonitorModeLeaveReasonUnspecified,
 
   // The base (policy) client mode changed to something other than Lockdown,

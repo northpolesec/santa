@@ -24,7 +24,6 @@
 
 + (NSWindow*)defaultWindow;
 - (IBAction)showWindow:(id)sender;
-- (IBAction)closeWindow:(id)sender;
 
 /// Generate a distinct key for a given displayed event. This key is used for silencing future
 /// notifications, and by default for collapsing notifications already queued.

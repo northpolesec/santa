@@ -134,6 +134,14 @@ objc_library(
 )
 
 santa_unit_test(
+    name = "EndpointSecurityAPITest",
+    srcs = ["EndpointSecurityAPITest.mm"],
+    deps = [
+        ":EndpointSecurityAPI",
+    ],
+)
+
+santa_unit_test(
     name = "EndpointSecurityClientTest",
     srcs = ["ClientTest.mm"],
     deps = [

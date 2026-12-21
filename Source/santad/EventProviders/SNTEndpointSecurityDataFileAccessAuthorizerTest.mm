@@ -43,6 +43,7 @@
 #include "Source/common/es/ESCacheFlusher.h"
 #include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/santad/EventProviders/AuthResultCache.h"
+#include "Source/santad/EventProviders/MockFAAPolicyProcessor.h"
 #import "Source/santad/EventProviders/SNTEndpointSecurityAuthorizer.h"
 #import "Source/santad/EventProviders/SNTEndpointSecurityDataFileAccessAuthorizer.h"
 
@@ -53,6 +54,7 @@ using santa::FAAPolicyProcessor;
 using santa::LookupPoliciesBeneathBlock;
 using santa::LookupPolicyBlock;
 using santa::Message;
+using santa::MockFAAPolicyProcessor;
 using santa::SetPairPathAndType;
 using santa::WatchItemPathType;
 using santa::WatchItemPolicyBase;
@@ -587,6 +589,99 @@ void ActivateDataFAA(DataFAAHarness& h) {
   XCTAssertEqual(h.dataClears->count.load(), 1);
 
   [self assertBundleServiceProbeRunsAfterActivation:h];
+}
+
+- (void)testAlreadyRunningBundleServiceIsMutedOnFirstRequest {
+  es_file_t procFile = MakeESFile("santabundleservice");
+  audit_token_t tok = MakeAuditToken(12, 23);
+  es_process_t proc = MakeESProcess(&procFile, tok);
+  proc.codesigning_flags = CS_SIGNED | CS_VALID;
+  proc.team_id = MakeESStringToken("ZMCG7MLDV9");
+  proc.signing_id = MakeESStringToken("com.northpolesec.santa.bundleservice");
+  es_file_t target = MakeESFile("/protected/file");
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &proc, ActionType::Auth);
+  esMsg.event.open.file = &target;
+  esMsg.event.open.fflag = FREAD;
+  es_message_t* msg = &esMsg;
+
+  // Sends the open through a client that never saw the process exec
+  auto deliver = [msg, tok](bool expectMute) {
+    auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+    mockESApi->SetExpectationsESNewClient();
+    mockESApi->SetExpectationsRetainReleaseMessage();
+    SetExpectationsForDataFileAccessAuthorizerInit(mockESApi);
+
+    EXPECT_CALL(*mockESApi, MuteProcess(testing::_, testing::Truly([tok](const audit_token_t* t) {
+                                          return AuditTokenEqual(t, tok);
+                                        })))
+        .Times(expectMute ? 1 : 0)
+        .WillRepeatedly(testing::Return(true));
+
+    auto policyLookedUp = std::make_shared<std::atomic<bool>>(false);
+    auto respondedFlags = std::make_shared<std::atomic<uint32_t>>(0);
+    auto respondedCacheable = std::make_shared<std::atomic<bool>>(true);
+    dispatch_semaphore_t respondedSema = dispatch_semaphore_create(0);
+    EXPECT_CALL(*mockESApi, RespondFlagsResult)
+        .WillOnce([respondedFlags, respondedCacheable, respondedSema](
+                      const santa::Client&, const santa::Message&, uint32_t flags, bool cacheable) {
+          respondedFlags->store(flags);
+          respondedCacheable->store(cacheable);
+          dispatch_semaphore_signal(respondedSema);
+          return true;
+        });
+
+    auto mockFAA = std::make_shared<MockFAAPolicyProcessor>(nil, nullptr, nullptr, nullptr, nullptr,
+                                                            0, 0, nil, nil);
+    mockFAA->UseRealPolicyEvaluation();
+
+    SNTEndpointSecurityDataFileAccessAuthorizer* client =
+        [[SNTEndpointSecurityDataFileAccessAuthorizer alloc]
+                          initWithESAPI:mockESApi
+                                metrics:nullptr
+                                 logger:nullptr
+                               enricher:nullptr
+                     faaPolicyProcessor:std::make_shared<santa::DataFAAPolicyProcessorProxy>(
+                                            mockFAA)
+                              ttyWriter:nullptr
+            findPoliciesForTargetsBlock:^(santa::IterateTargetsBlock iterate) {
+              policyLookedUp->store(true);
+              iterate(
+                  ^std::optional<std::shared_ptr<WatchItemPolicyBase>>(const char*) {
+                    return std::nullopt;
+                  },
+                  ^std::vector<std::shared_ptr<WatchItemPolicyBase>>(std::string_view) {
+                    return {};
+                  });
+            }
+                         esCacheFlusher:std::make_shared<ESCacheFlusher>(
+                                            ESCacheClearStrategy::kSingleClient)];
+    client.isSubscribed = true;
+
+    [client handleMessage:santa::Message(mockESApi, msg)
+        recordEventMetrics:^(santa::EventDisposition){
+        }];
+    XCTAssertSemaTrue(respondedSema, 5, "Open was not responded to");
+    XCTAssertEqual(policyLookedUp->load(), !expectMute);
+    if (expectMute) {
+      XCTAssertEqual(respondedFlags->load(), 0xffffffff);
+      XCTAssertFalse(respondedCacheable->load());
+    }
+
+    XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+  };
+
+  deliver(true);
+
+  proc.team_id = MakeESStringToken("ABCDEFGHIJ");
+  deliver(false);
+
+  proc.team_id = MakeESStringToken("ZMCG7MLDV9");
+  proc.signing_id = MakeESStringToken("com.northpolesec.santa.ctl");
+  deliver(false);
+
+  proc.signing_id = MakeESStringToken("com.northpolesec.santa.bundleservice");
+  proc.codesigning_flags = CS_SIGNED;
+  deliver(false);
 }
 
 - (void)testSingleClientFAAUpdateClearsOnlyTheFAAClient {

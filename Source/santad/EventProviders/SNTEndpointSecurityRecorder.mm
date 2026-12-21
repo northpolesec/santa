@@ -304,7 +304,7 @@ bool FileChangesMatcher::Matches(std::string_view path) {
 // Whether handleMessage: will log the message, before the exec hold checks.
 // Has no side effects, so it can run before the compiler controller. Sets
 // *recordDrop when the drop counts toward metrics.
-// ponytail: recordDrop is an out-param, not a recordEventMetrics call, because
+// recordDrop is an out-param, not a recordEventMetrics call, because
 // recording the drop here would stop the processing-time metric before the
 // compiler controller runs.
 - (bool)willLogMessage:(Message&)esMsg recordDrop:(bool*)recordDrop {
@@ -342,6 +342,13 @@ bool FileChangesMatcher::Matches(std::string_view path) {
       bool shouldLog = false;
       bool prefixFiltered = false;
       for (const Message::PathTarget& target : esMsg.PathTargets()) {
+        // A truncated path is only the tail. The missing head may be the watched
+        // path, so neither a prefix filter nor a regex miss can rule it out.
+        if (target.truncated) {
+          shouldLog = true;
+          break;
+        }
+
         std::string_view path = target.Path();
         // Path() is always null-terminated
         if (self->_prefixTree->HasPrefix(path.data())) {

@@ -120,4 +120,27 @@
   XCTAssertNil([[self controllerForEvent:se] queueDedupeHash]);
 }
 
+// Closing stops observing the progress, so dealloc must not remove the observer again:
+// removing an observer that is not registered raises.
+- (void)testClosedWindowStopsObservingProgressOnce {
+  __weak SNTBinaryMessageWindowController* weakController;
+  @autoreleasepool {
+    SNTBinaryMessageWindowController* controller = [self controllerForEvent:[self eventWithHash]];
+    weakController = controller;
+    [controller showWindow:nil];
+    XCTAssertTrue(controller.progress.observationInfo != NULL);
+    [controller.window close];
+    XCTAssertTrue(controller.progress.observationInfo == NULL);
+  }
+
+  // The window content holds the controller until the main queue drops it, so
+  // dealloc runs only after the run loop turns.
+  [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary* b) {
+          return weakController == nil;
+        }]
+            evaluatedWithObject:self
+                        handler:nil];
+  [self waitForExpectationsWithTimeout:5.0 handler:nil];
+}
+
 @end

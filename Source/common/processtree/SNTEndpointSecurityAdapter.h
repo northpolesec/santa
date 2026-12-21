@@ -17,9 +17,13 @@
 #define SANTA_COMMON_PROCESSTREE_SNTENDPOINTSECURITYADAPTER_H
 
 #include <EndpointSecurity/EndpointSecurity.h>
+#import <Foundation/Foundation.h>
 
 #include "Source/common/es/Message.h"
 #include "Source/common/processtree/process_tree.h"
+
+@class SNTConfigurator;
+@class SNTProcessAnnotator;
 
 namespace santa::santad::process_tree {
 
@@ -27,6 +31,18 @@ namespace santa::santad::process_tree {
 // This is idempotent on the tree, so can be called from multiple places with
 // the same msg.
 void InformFromESEvent(ProcessTree& tree, const santa::Message& msg);
+
+// Publishes the rules of annotators to InformFromESEvent and ScanProcessAnnotations, so an exec
+// never reads the configurator. Call at startup, before execs are handled.
+void PublishProcessAnnotators(NSArray<SNTProcessAnnotator*>* annotators);
+
+// Applies the published process annotators to processes that are already running.
+void ScanProcessAnnotations(ProcessTree& tree);
+
+// Call once after backfill and on configuration notifications. When the stored data hash
+// changes, the serial queue publishes the stored list and then runs scan.
+dispatch_block_t MakeProcessAnnotationScanCallback(SNTConfigurator* configurator,
+                                                   dispatch_queue_t queue, dispatch_block_t scan);
 
 }  // namespace santa::santad::process_tree
 

@@ -159,16 +159,41 @@ es_string_token_t EndpointSecurityAPI::ExecEnv(const es_event_exec_t* event, uin
   return es_exec_env(event, index);
 }
 
+// The caller of execve controls envp and can name a variable more than once.
+// getenv returns the first assignment. dyld joins DYLD_* assignments on
+// macOS 26 and uses the last on macOS 27, so the joined value holds whatever
+// dyld loads.
 std::map<std::string, std::string> EndpointSecurityAPI::ExecEnvs(const es_event_exec_t* event) {
   std::map<std::string, std::string> envs;
+  std::vector<std::string> bare;
   for (uint32_t i = 0; i < es_exec_env_count(event); i++) {
     auto s = santa::StringTokenToString(es_exec_env(event, i));
-    auto npos = s.find("=");
-    if (npos == ::std::string::npos) {
-      envs[s] = "SANTA_ENV_VAL_MISSING_PLACEHOLDER";
-    } else {
-      envs[s.substr(0, npos)] = s.substr(npos + 1);
+    auto npos = s.find('=');
+    if (npos == std::string::npos) {
+      bare.push_back(std::move(s));
+      continue;
     }
+    auto [it, inserted] = envs.try_emplace(s.substr(0, npos), s.substr(npos + 1));
+    if (!inserted && it->first.starts_with("DYLD_")) {
+      it->second.append(":").append(s, npos + 1);
+    }
+  }
+  for (auto& name : bare) {
+    envs.try_emplace(std::move(name), "SANTA_ENV_VAL_MISSING_PLACEHOLDER");
+  }
+  return envs;
+}
+
+// Every assignment's value for each name, in envp order. A name with no "="
+// adds no value, but the name still maps to a list.
+std::map<std::string, std::vector<std::string>> EndpointSecurityAPI::ExecEnvValues(
+    const es_event_exec_t* event) {
+  std::map<std::string, std::vector<std::string>> envs;
+  for (uint32_t i = 0; i < es_exec_env_count(event); i++) {
+    auto s = santa::StringTokenToString(es_exec_env(event, i));
+    auto npos = s.find('=');
+    auto& values = envs[s.substr(0, npos)];
+    if (npos != std::string::npos) values.push_back(s.substr(npos + 1));
   }
   return envs;
 }

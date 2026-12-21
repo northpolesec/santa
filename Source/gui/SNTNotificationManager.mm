@@ -260,6 +260,10 @@ static NSString* const silencedNotificationsKey = @"SilencedNotifications";
   });
 }
 
+- (NSXPCListener*)newBundleProgressListener {
+  return [NSXPCListener anonymousListener];
+}
+
 - (void)hashBundleBinariesForEvent:(SNTStoredExecutionEvent*)event
                     withController:(SNTBinaryMessageWindowController*)withController {
   // bundleProgress is an ObservableObject driving SwiftUI; this runs on hashBundleBinariesQueue,
@@ -274,6 +278,14 @@ static NSString* const silencedNotificationsKey = @"SilencedNotifications";
   bc.acceptedHandler = ^{
     dispatch_semaphore_signal(sema);
   };
+  // A service that dies mid-hash never replies, so stop the dialog searching. XPC then drops the
+  // pending reply, which is all that otherwise keeps bc alive, so the handler holds bc until it
+  // has run.
+  __block MOLXPCConnection* keepAlive = bc;
+  bc.invalidationHandler = ^{
+    [withController updateBlockNotification:event withBundleHash:nil];
+    keepAlive = nil;
+  };
   [bc resume];
 
   // Wait a max of 5 secs for the bundle service
@@ -284,13 +296,21 @@ static NSString* const silencedNotificationsKey = @"SilencedNotifications";
     return;
   }
 
-  NSXPCListener* al = [NSXPCListener anonymousListener];
+  NSXPCListener* al = [self newBundleProgressListener];
   MOLXPCConnection* pl = [[MOLXPCConnection alloc] initServerWithListener:al];
   pl.exportedObject = self;
   pl.privilegedInterface =
       [NSXPCInterface interfaceWithProtocol:@protocol(SNTBundleServiceProgressXPC)];
   [pl resume];
-  self.currentWindowController.bundleListener = pl;
+  // The dialog may have been dismissed while connecting, and another may be current. Only the
+  // dialog this hash is for may hold the listener; invalidating it otherwise cancels the hashing.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (withController == self.currentWindowController) {
+      withController.bundleListener = pl;
+    } else {
+      [pl invalidate];
+    }
+  });
 
   // NSProgress becomes current for this thread. XPC messages vend a child node to the receiver.
   [withController.progress becomeCurrentWithPendingUnitCount:100];
@@ -302,6 +322,11 @@ static NSString* const silencedNotificationsKey = @"SilencedNotifications";
                         listener:al.endpoint
                            reply:^(NSString* bh, NSArray<SNTStoredExecutionEvent*>* events,
                                    NSNumber* ms) {
+                             // Our own invalidate is not a crash, and the handler's nil hash
+                             // would replace bh.
+                             bc.invalidationHandler = nil;
+                             [bc invalidate];
+
                              // Revert to displaying the blockable event if we fail to calculate the
                              // bundle hash
                              if (!bh)
@@ -331,8 +356,6 @@ static NSString* const silencedNotificationsKey = @"SilencedNotifications";
                              // Update the UI with the bundle hash. Also make the openEventButton
                              // available.
                              [withController updateBlockNotification:event withBundleHash:bh];
-
-                             [bc invalidate];
                            }];
 
   [withController.progress resignCurrent];

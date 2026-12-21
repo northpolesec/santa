@@ -40,7 +40,7 @@ using santa::NSStringToUTF8String;
 @property(readwrite) MOLXPCConnection* daemonConn;
 
 // Base for the exponential retry backoff (2^attempt seconds). Overridable so tests
-// can set it to 0 and skip the real nanosleep. ponytail: test seam, not a tunable.
+// can set it to 0 and skip the real nanosleep.
 @property double retryBackoffBase;
 
 @end

@@ -17,9 +17,19 @@ function die {
 # present is not enough on its own: a thin binary satisfies a per-slice loop
 # trivially, which is how an arm64-only sleigh shipped for several releases.
 readonly EXPECTED_ARCHS="x86_64 arm64"
+# The release archive puts the script and helper.bzl together in conf/.
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HELPER="${SCRIPT_DIR}/../../helper.bzl"
+if [[ "${SCRIPT_DIR}" == */conf ]]; then
+  HELPER="${SCRIPT_DIR}/helper.bzl"
+fi
+SANTA_MINIMUM_OS_VERSION=$(/usr/bin/sed -n 's/^SANTA_MINIMUM_OS_VERSION = "\([^"]*\)"$/\1/p' \
+  "${HELPER}") || die "could not read helper.bzl"
+[[ -n "${SANTA_MINIMUM_OS_VERSION}" ]] || die "missing SANTA_MINIMUM_OS_VERSION in helper.bzl"
+readonly SANTA_MINIMUM_OS_VERSION
 
-# Verify the architectures of a signed artifact, then the signature, embedded
-# Info.plist, signing identity and entitlements of every slice of it.
+# Verify the architectures of a signed artifact, then the signature, minimum
+# macOS version, embedded Info.plist, signing identity and entitlements of every slice of it.
 #
 # `codesign --verify` without --arch only checks the slice matching the host, so
 # a broken slice in a universal binary passes locally and is first caught by
@@ -59,10 +69,16 @@ function verify_slices {
       die "${binary} has no ${want} slice (found: ${archs})"
   done
 
-  local arch details id
+  local arch details id minos
   for arch in ${archs}; do
     /usr/bin/codesign --verify --strict --arch "${arch}" "${artifact}" ||
       die "invalid signature in the ${arch} slice of ${artifact}"
+
+    details=$(/usr/bin/vtool -arch "${arch}" -show-build "${binary}") ||
+      die "could not read the build version of the ${arch} slice of ${binary}"
+    minos=$(/usr/bin/awk '$1 == "minos" {print $2}' <<<"${details}")
+    [[ "${minos}" == "${SANTA_MINIMUM_OS_VERSION}" ]] ||
+      die "the ${arch} slice of ${binary} has minos ${minos:-unknown}, expected ${SANTA_MINIMUM_OS_VERSION}. Check MACOSX_DEPLOYMENT_TARGET. For Sleigh, update its BUILD file."
 
     # An unbound Info.plist means the slice carries no plist for its signature
     # to cover. codesign cannot add one; only the linker can.

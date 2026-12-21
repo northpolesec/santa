@@ -338,7 +338,7 @@ static NSString* CopyDefaultCodeSigningRequirement(void) {
                                                       : MOLXPCClientState::kConnecting);
 }
 
-// ponytail: a method, not a direct store, because the blocks call it after
+// A method, not a direct store, because the blocks call it after
 // STRONGIFY, which does not return on nil, and messaging nil is safe.
 - (void)markDead {
   _state.store(MOLXPCClientState::kDead);

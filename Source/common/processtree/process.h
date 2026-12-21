@@ -103,14 +103,21 @@ struct CodeSigningInfo {
   }
 };
 
+struct ProcessAnnotationRule;
+
 struct Program {
   std::string executable;
   std::vector<std::string> arguments;
   std::optional<CodeSigningInfo> code_signing;
+  absl::flat_hash_map<std::string, std::string> environment;
+  // PID check inputs are discarded before the process is published.
+  absl::flat_hash_map<std::string, std::string> agent_pids;
+  std::shared_ptr<const std::vector<ProcessAnnotationRule>> annotation_rules;
 
   friend bool operator==(const struct Program& lhs, const struct Program& rhs) {
     return lhs.executable == rhs.executable && lhs.arguments == rhs.arguments &&
-           lhs.code_signing == rhs.code_signing;
+           lhs.code_signing == rhs.code_signing &&
+           lhs.environment == rhs.environment;
   }
 };
 
@@ -136,7 +143,8 @@ class Process {
         annotations_(),
         parent_(std::move(parent)),
         refcnt_(0),
-        tombstoned_(false) {}
+        tombstoned_(false),
+        indexed_(false) {}
   Process(const Process&) = delete;
   Process& operator=(const Process&) = delete;
   Process(Process&&) = delete;
@@ -176,6 +184,7 @@ class Process {
   // annotation storage and the parent relation in memory on the process right
   // now.
   friend class ProcessTree;
+  friend class ConfiguredAnnotator;
   absl::flat_hash_map<std::type_index, std::shared_ptr<const Annotator>>
       annotations_;
   std::shared_ptr<const Process> parent_;
@@ -183,6 +192,10 @@ class Process {
   // If the process is tombstoned, the event removing it from the tree has been
   // processed, but refcnt>0 keeps it alive.
   bool tombstoned_;
+  // True while this process's annotation names are counted in the tree's
+  // annotation index. Makes index/unindex idempotent, so a duplicate event
+  // delivery running the same path twice cannot drift the counts.
+  bool indexed_;
 };
 
 }  // namespace santa::santad::process_tree

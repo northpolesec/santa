@@ -27,7 +27,9 @@
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTStoredExecutionEvent.h"
 
-@interface SNTBinaryMessageWindowController ()
+@interface SNTBinaryMessageWindowController () {
+  BOOL _observingProgress;
+}
 
 ///  The custom message to display for this event
 @property(copy) NSString* customMessage;
@@ -61,13 +63,27 @@
                 forKeyPath:@"fractionCompleted"
                    options:NSKeyValueObservingOptionNew
                    context:NULL];
+    _observingProgress = YES;
     _bundleProgress = [[SNTBundleProgress alloc] init];
   }
   return self;
 }
 
 - (void)dealloc {
+  [self stopObservingProgress];
+}
+
+// KVO does not wait for a callback in flight on another thread, and the callback
+// uses self. Stop while the controller is still held, not only in dealloc.
+- (void)stopObservingProgress {
+  if (!_observingProgress) return;
+  _observingProgress = NO;
   [_progress removeObserver:self forKeyPath:@"fractionCompleted"];
+}
+
+- (void)windowWillClose:(NSNotification*)notification {
+  [self stopObservingProgress];
+  [super windowWillClose:notification];
 }
 
 - (void)observeValueForKeyPath:(NSString*)keyPath

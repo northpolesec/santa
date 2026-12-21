@@ -121,6 +121,8 @@ protect hosts in whatever other ways you see fit.
       scalable, and enterprise-ready.
     * [Moroz](https://github.com/groob/moroz) - A simple golang server that
       serves hardcoded rules from simple configuration files.
+    * [osctrl](https://github.com/jmpsec/osctrl) - A fleet management server
+      for osquery that can also act as a Santa sync server.
     * [Rudolph](https://github.com/airbnb/rudolph) - An AWS-based serverless sync service
       primarily built on API GW, DynamoDB, and Lambda components to reduce operational burden.
       Rudolph is designed to be fast, easy-to-use, and cost-efficient.

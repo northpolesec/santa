@@ -18,6 +18,7 @@
 #import "Source/common/SNTCommonEnums.h"
 
 @class SNTCELFallbackRule;
+@class SNTProcessAnnotator;
 @class SNTExportConfiguration;
 @class SNTModeTransition;
 @class SNTTemporaryAdminPolicy;
@@ -392,6 +393,9 @@
 ///  @note: This property is KVO compliant.
 ///
 @property(nullable, readonly, nonatomic) NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property(nullable, readonly, nonatomic) NSArray<SNTProcessAnnotator*>* processAnnotators;
+// Serialized snapshot for hashing and decoding the same process annotator configuration.
+@property(nullable, readonly, nonatomic) NSData* processAnnotatorsData;
 
 ///
 ///  If set, contains the filesystem access policy configuration.
@@ -507,6 +511,7 @@
 ///  Set the CEL fallback expressions as received from a sync server.
 ///
 - (void)setSyncServerCELFallbackRules:(nullable NSArray<SNTCELFallbackRule*>*)rules;
+- (void)setSyncServerProcessAnnotators:(nullable NSArray<SNTProcessAnnotator*>*)annotators;
 
 #pragma mark - GUI Settings
 
@@ -558,12 +563,15 @@
 ///  take them to a web page with more information about that event.
 ///
 ///  This property contains a kind of format string to be turned into the URL to send them to.
-///  The following sequences will be replaced in the final URL:
+///  The following sequences will be replaced in the final URL. A sequence with no value is
+///  replaced with an empty string:
 ///
 ///  %file_identifier%            -- SHA-256 of the binary.
 ///  %bundle_or_file_identifier%  -- Bundle hash if available, otherwise binary SHA-256.
 ///  %file_sha%                   -- Deprecated, acts like bundle_or_file_identifier
 ///  %file_bundle_id%             -- Bundle ID of the binary.
+///  %application_name%           -- Bundle name, or file name when there is none or
+///                                  contentAttributesUnverified is set.
 ///  %team_id%                    -- Team ID from the signature.
 ///  %signing_id%                 -- Signing ID from the signature.
 ///  %cdhash%                     -- CDHash of the binary.
@@ -601,7 +609,8 @@
 ///  take them to a web page with more information about that event.
 ///
 ///  This property contains a kind of format string to be turned into the URL to send them to.
-///  The following sequences will be replaced in the final URL:
+///  The following sequences will be replaced in the final URL. A sequence with no value is
+///  replaced with an empty string:
 ///
 ///  %rule_version%    -- Version of the rule that was violated.
 ///  %rule_name%       -- Name of the rule that was violated.
@@ -1301,8 +1310,9 @@ extern NSString* _Nonnull const kStateTempAdminTargetUIDKey;
 
 ///
 ///  If set, only the listed command types will be accepted from the sync server.
-///  Command names are lowercase strings matching proto field names: "kill", "ping",
-///  "event_upload", "binary_upload", "package_inventory", "ai_account_inventory".
+///  Command names are lowercase strings: "kill", "ping", "event_upload",
+///  "binary_upload", "package_inventory", "ai_account_inventory", "file_delete",
+///  "ai_session_scan".
 ///  When unset (nil), all commands are allowed.
 ///
 ///  This is a forced config key (MDM only) — not settable via sync server.

@@ -64,7 +64,8 @@ static NSDateFormatter* GetDateFormatter() {
 std::string GetDecisionString(SNTEventState event_state) {
   if (event_state & SNTEventStateAllowCompilerBinary ||
       event_state & SNTEventStateAllowCompilerCDHash ||
-      event_state & SNTEventStateAllowCompilerSigningID) {
+      event_state & SNTEventStateAllowCompilerSigningID ||
+      event_state & SNTEventStateAllowCompilerCELFallback) {
     return "ALLOW_COMPILER";
   } else if (event_state & SNTEventStateAllow) {
     return "ALLOW";
@@ -91,6 +92,7 @@ std::string GetReasonString(SNTEventState event_state) {
     case SNTEventStateAllowCDHash: return "CDHASH";
     case SNTEventStateAllowCompilerCDHash: return "CDHASH";
     case SNTEventStateAllowCELFallback: return "CEL_FALLBACK";
+    case SNTEventStateAllowCompilerCELFallback: return "CEL_FALLBACK";
     case SNTEventStateAllowPlatform: return "PLATFORM";
     case SNTEventStateAllowUnknown: return "UNKNOWN";
     case SNTEventStateBlockBinary: return "BINARY";
@@ -185,7 +187,7 @@ static inline void AppendEventUser(std::string& str, const es_string_token_t& us
                                    std::optional<uid_t> uid, const std::string prefix = "event_") {
   if (user.length > 0) {
     str.append("|" + prefix + "user=");
-    str.append(user.data);
+    AppendSanitized(str, user);
   }
 
   if (uid.has_value()) {
@@ -298,10 +300,29 @@ std::vector<uint8_t> BasicString::FinalizeString(std::string& str) {
     str.append("|machineid=");
     str.append(*MachineID());
   }
-  str.append("\n");
 
-  std::vector<uint8_t> vec(str.length());
-  std::copy(str.begin(), str.end(), vec.begin());
+  // A record is one physical line, whatever its fields contain.
+  // ponytail: the npos fast path keeps the usual record a single copy; a plain
+  // byte loop for every record would be simpler if the scan ever shows up in a profile.
+  constexpr std::string_view kLineBreaking("\n\r\0", 3);
+  std::vector<uint8_t> vec;
+  size_t pos = str.find_first_of(kLineBreaking);
+  if (pos == std::string::npos) {
+    vec.reserve(str.size() + 1);
+    vec.assign(str.begin(), str.end());
+  } else {
+    vec.reserve(str.size() + 16);
+    vec.assign(str.begin(), str.begin() + pos);
+    for (; pos < str.size(); ++pos) {
+      switch (char c = str[pos]) {
+        case '\n': vec.insert(vec.end(), {'\\', 'n'}); break;
+        case '\r': vec.insert(vec.end(), {'\\', 'r'}); break;
+        case '\0': vec.insert(vec.end(), {'\\', '0'}); break;
+        default: vec.push_back(c); break;
+      }
+    }
+  }
+  vec.push_back('\n');
   return vec;
 }
 
@@ -360,7 +381,7 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedExec& msg, SNTC
 
   if (cd.teamID.length) {
     str.append("|teamid=");
-    str.append([NonNull(cd.teamID) UTF8String]);
+    AppendSanitized(str, cd.teamID);
   }
 
   if (cd.quarantineURL) {
@@ -743,16 +764,16 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedAuthenticationO
   AppendEventInstigatorOrFallback(str, msg);
 
   str.append("|record_type=");
-  str.append(msg->event.authentication->data.od->record_type.data);
+  AppendSanitized(str, msg->event.authentication->data.od->record_type);
   str.append("|record_name=");
-  str.append(msg->event.authentication->data.od->record_name.data);
+  AppendSanitized(str, msg->event.authentication->data.od->record_name);
   str.append("|node_name=");
-  str.append(msg->event.authentication->data.od->node_name.data);
+  AppendSanitized(str, msg->event.authentication->data.od->node_name);
 
   // db_path is optional
   if (msg->event.authentication->data.od->db_path.length > 0) {
     str.append("|db_path=");
-    str.append(msg->event.authentication->data.od->db_path.data);
+    AppendSanitized(str, msg->event.authentication->data.od->db_path);
   }
 
   return FinalizeString(str);
@@ -798,14 +819,14 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedAuthenticationT
   AppendEventInstigatorOrFallback(str, msg);
 
   str.append("|pubkey_hash=");
-  str.append(msg->event.authentication->data.token->pubkey_hash.data);
+  AppendSanitized(str, msg->event.authentication->data.token->pubkey_hash);
   str.append("|token_id=");
-  str.append(msg->event.authentication->data.token->token_id.data);
+  AppendSanitized(str, msg->event.authentication->data.token->token_id);
 
   // kerberos_principal is optional
   if (msg->event.authentication->data.token->kerberos_principal.length > 0) {
     str.append("|kerberos_principal=");
-    str.append(msg->event.authentication->data.token->kerberos_principal.data);
+    AppendSanitized(str, msg->event.authentication->data.token->kerberos_principal);
   }
 
   return FinalizeString(str);
@@ -864,18 +885,18 @@ std::vector<uint8_t> BasicString::SerializeMessageLaunchItemAdd(const EnrichedLa
   NSString* path = ConcatPrefixIfRelativePath(btm->executable_path, btm->item->app_url);
   if (path) {
     str.append("|exec_path=");
-    str.append(NSStringToUTF8StringView(path));
+    AppendSanitized(str, path);
   }
 
   path = ConcatPrefixIfRelativePath(btm->item->item_url, btm->item->app_url);
   if (path) {
     str.append("|item_path=");
-    str.append(NSStringToUTF8StringView(path));
+    AppendSanitized(str, path);
   }
 
   if (btm->item->app_url.length > 0) {
     str.append("|app_path=");
-    str.append(NSStringToUTF8StringView(NormalizePath(btm->item->app_url)));
+    AppendSanitized(str, NormalizePath(btm->item->app_url));
   }
 
   // Note: The string for this event is already very long. Choosing for now to not
@@ -903,12 +924,12 @@ std::vector<uint8_t> BasicString::SerializeMessageLaunchItemRemove(const Enriche
   NSString* path = ConcatPrefixIfRelativePath(btm->item->item_url, btm->item->app_url);
   if (path) {
     str.append("|item_path=");
-    str.append(NSStringToUTF8StringView(path));
+    AppendSanitized(str, path);
   }
 
   if (btm->item->app_url.length > 0) {
     str.append("|app_path=");
-    str.append(NSStringToUTF8StringView(NormalizePath(btm->item->app_url)));
+    AppendSanitized(str, NormalizePath(btm->item->app_url));
   }
 
   // Note: The string for this event is already very long. Choosing for now to not
@@ -933,7 +954,7 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedLaunchItem& msg
 static inline void AppendStringToken(std::string& str, std::string key, es_string_token_t val) {
   if (val.length > 0) {
     str.append(key);
-    str.append(val.data);
+    AppendSanitized(str, val);
   }
 }
 
@@ -998,7 +1019,7 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedGatekeeperOverr
   if (gk->signing_info) {
     if (gk->signing_info->team_id.length > 0) {
       str.append("|team_id=");
-      str.append(gk->signing_info->team_id.data);
+      AppendSanitized(str, gk->signing_info->team_id);
     }
     if (gk->signing_info->signing_id.length > 0) {
       str.append("|signing_id=");
@@ -1078,7 +1099,7 @@ std::vector<uint8_t> BasicString::SerializeMessage(const EnrichedTCCModification
   str.append(GetTCCEventTypeString(msg->event.tcc_modify->update_type));
 
   str.append("|service=");
-  str.append(msg->event.tcc_modify->service.data);
+  AppendSanitized(str, msg->event.tcc_modify->service);
   str.append("|identity=");
   AppendSanitized(str, msg->event.tcc_modify->identity);
   str.append("|identity_type=");
@@ -1123,7 +1144,7 @@ std::vector<uint8_t> BasicString::SerializeFileAccess(
   str.append(policy_name);
   str.append("|path=");
   if (msg.HasPathTarget(target_index)) {
-    str.append(msg.PathTargetAtIndex(target_index).Path());
+    AppendSanitized(str, msg.PathTargetAtIndex(target_index).Path());
   } else {
     // This shouldn't be possible with real data
     str.append("(error)");
@@ -1167,13 +1188,13 @@ std::vector<uint8_t> BasicString::SerializeBundleHashingEvent(SNTStoredExecution
   str.append("|bundlehash=");
   str.append([NonNull(event.fileBundleHash) UTF8String]);
   str.append("|bundlename=");
-  str.append([NonNull(event.fileBundleName) UTF8String]);
+  AppendSanitized(str, event.fileBundleName);
   str.append("|bundleid=");
-  str.append([NonNull(event.fileBundleID) UTF8String]);
+  AppendSanitized(str, event.fileBundleID);
   str.append("|bundlepath=");
-  str.append([NonNull(event.fileBundlePath) UTF8String]);
+  AppendSanitized(str, event.fileBundlePath);
   str.append("|path=");
-  str.append([NonNull(event.filePath) UTF8String]);
+  AppendSanitized(str, event.filePath);
 
   return FinalizeString(str);
 }
@@ -1202,28 +1223,28 @@ std::vector<uint8_t> BasicString::SerializeDiskAppeared(NSDictionary* props, boo
     str.append("action=DISK_BLOCKED");
   }
   str.append("|mount=");
-  str.append([NonNull([props[@"DAVolumePath"] path]) UTF8String]);
+  AppendSanitized(str, [props[@"DAVolumePath"] path]);
   str.append("|volume=");
-  str.append([NonNull(props[@"DAVolumeName"]) UTF8String]);
+  AppendSanitized(str, props[@"DAVolumeName"]);
   str.append("|bsdname=");
-  str.append([NonNull(props[@"DAMediaBSDName"]) UTF8String]);
+  AppendSanitized(str, props[@"DAMediaBSDName"]);
   str.append("|fs=");
-  str.append([NonNull(props[@"DAVolumeKind"]) UTF8String]);
+  AppendSanitized(str, props[@"DAVolumeKind"]);
   str.append("|model=");
-  str.append([NonNull(model) UTF8String]);
+  AppendSanitized(str, model);
   str.append("|serial=");
-  str.append([NonNull(serial) UTF8String]);
+  AppendSanitized(str, serial);
   str.append("|bus=");
-  str.append([NonNull(props[@"DADeviceProtocol"]) UTF8String]);
+  AppendSanitized(str, props[@"DADeviceProtocol"]);
   str.append("|dmgpath=");
-  str.append([NonNull(dmg_path) UTF8String]);
+  AppendSanitized(str, dmg_path);
   str.append("|appearance=");
   str.append([NonNull(appearanceDateString) UTF8String]);
   str.append("|mountfrom=");
   if (allowed) {
-    str.append([NonNull(MountFromName([props[@"DAVolumePath"] path])) UTF8String]);
+    AppendSanitized(str, MountFromName([props[@"DAVolumePath"] path]));
   } else {
-    str.append([NonNull(props[santa::kMountFromNameKey]) UTF8String]);
+    AppendSanitized(str, props[santa::kMountFromNameKey]);
   }
 
   NSNumber* encrypted = props[(__bridge NSString*)kDADiskDescriptionMediaEncryptedKey];
@@ -1240,11 +1261,11 @@ std::vector<uint8_t> BasicString::SerializeDiskDisappeared(NSDictionary* props) 
 
   str.append("action=DISKDISAPPEAR");
   str.append("|mount=");
-  str.append([NonNull([props[@"DAVolumePath"] path]) UTF8String]);
+  AppendSanitized(str, [props[@"DAVolumePath"] path]);
   str.append("|volume=");
-  str.append([NonNull(props[@"DAVolumeName"]) UTF8String]);
+  AppendSanitized(str, props[@"DAVolumeName"]);
   str.append("|bsdname=");
-  str.append([NonNull(props[@"DAMediaBSDName"]) UTF8String]);
+  AppendSanitized(str, props[@"DAMediaBSDName"]);
 
   return FinalizeString(str);
 }

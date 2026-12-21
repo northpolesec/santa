@@ -24,12 +24,15 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
+#include "Source/common/AuditUtilities.h"
 #include "Source/common/CSOpsHelper.h"
-#include "Source/common/ScopedMachPort.h"
 #include "Source/common/SystemResources.h"
 #include "Source/common/processtree/process.h"
+#include "Source/common/processtree/process_tree_macos.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -76,12 +79,7 @@ std::optional<CodeSigningInfo> LoadCodeSigningInfoForPID(pid_t pid) {
 // Modified from
 // https://chromium.googlesource.com/crashpad/crashpad/+/360e441c53ab4191a6fd2472cc57c3343a2f6944/util/posix/process_util_mac.cc
 // TODO: https://github.com/apple-oss-distributions/adv_cmds/blob/main/ps/ps.c
-absl::StatusOr<std::vector<std::string>> ProcessArgumentsForPID(pid_t pid) {
-  // The format of KERN_PROCARGS2 is explained in 10.9.2 adv_cmds-153/ps/print.c
-  // getproclline(). It is an int (argc) followed by the executable’s string
-  // area. The string area consists of NUL-terminated strings, beginning with
-  // the executable path, and then starting on an aligned boundary, all of the
-  // elements of argv, envp, and applev.
+absl::StatusOr<std::string> ProcArgsForPID(pid_t pid) {
   // It is possible for a process to exec() in between the two sysctl() calls
   // below. If that happens, and the string area of the new program is larger
   // than that of the old one, args_size_estimate will be too small. To detect
@@ -109,33 +107,10 @@ absl::StatusOr<std::vector<std::string>> ProcessArgumentsForPID(pid_t pid) {
   if (args_size == args_size_estimate + 1) {
     return absl::InternalError("Couldn't determine size");
   }
-  // KERN_PROCARGS2 needs to at least contain argc.
-  if (args_size < sizeof(int)) {
-    return absl::InternalError("Bad args_size");
-  }
   args.resize(args_size);
-  // Get argc.
-  int argc;
-  memcpy(&argc, &args[0], sizeof(argc));
-  // Find the end of the executable path.
-  size_t start_pos = sizeof(argc);
-  size_t nul_pos = args.find('\0', start_pos);
-  if (nul_pos == std::string::npos) {
-    return absl::InternalError("Can't find end of executable path");
-  }
-  // Find the beginning of the string area.
-  start_pos = args.find_first_not_of('\0', nul_pos);
-  if (start_pos == std::string::npos) {
-    return absl::InternalError("Can't find args after executable path");
-  }
-  std::vector<std::string> local_argv;
-  while (argc-- && nul_pos != std::string::npos) {
-    nul_pos = args.find('\0', start_pos);
-    local_argv.push_back(args.substr(start_pos, nul_pos - start_pos));
-    start_pos = nul_pos + 1;
-  }
-  return local_argv;
+  return args;
 }
+
 }  // namespace
 
 struct Pid PidFromAuditToken(const audit_token_t& tok) {
@@ -143,19 +118,60 @@ struct Pid PidFromAuditToken(const audit_token_t& tok) {
                       .pidversion = (uint64_t)audit_token_to_pidversion(tok)};
 }
 
-absl::StatusOr<BackfilledProcess> LoadPID(pid_t pid) {
-  mach_msg_type_number_t size = TASK_AUDIT_TOKEN_COUNT;
-  audit_token_t token;
-
-  // ScopedMachPort deallocates the task port on every return path below.
-  auto [kr, task] = ScopedMachPort::AssumeFrom(
-      [pid](mach_port_t* out) { return task_name_for_pid(mach_task_self(), pid, out); });
-  if (kr != KERN_SUCCESS) {
-    return absl::InternalError("task_name_for_pid");
+absl::StatusOr<std::vector<std::string>> ParseProcArgs(
+    std::string_view args, absl::FunctionRef<void(std::string_view)> on_env) {
+  // The format of KERN_PROCARGS2 is explained in 10.9.2 adv_cmds-153/ps/print.c
+  // getproclline(). It is an int (argc) followed by the executable’s string
+  // area. The string area consists of NUL-terminated strings, beginning with
+  // the executable path, and then starting on an aligned boundary, all of the
+  // elements of argv, envp, and applev. An empty string ends envp.
+  // KERN_PROCARGS2 needs to at least contain argc.
+  if (args.size() < sizeof(int)) {
+    return absl::InternalError("Bad args_size");
   }
+  // Get argc.
+  int argc;
+  memcpy(&argc, args.data(), sizeof(argc));
+  // Find the end of the executable path.
+  size_t start_pos = sizeof(argc);
+  size_t nul_pos = args.find('\0', start_pos);
+  if (nul_pos == std::string_view::npos) {
+    return absl::InternalError("Can't find end of executable path");
+  }
+  // Find the beginning of the string area.
+  start_pos = args.find_first_not_of('\0', nul_pos);
+  if (start_pos == std::string_view::npos) {
+    return absl::InternalError("Can't find args after executable path");
+  }
+  std::vector<std::string> local_argv;
+  while (argc-- && nul_pos != std::string_view::npos) {
+    nul_pos = args.find('\0', start_pos);
+    local_argv.emplace_back(args.substr(start_pos, nul_pos - start_pos));
+    start_pos = nul_pos + 1;
+  }
+  while (nul_pos != std::string_view::npos && start_pos < args.size()) {
+    nul_pos = args.find('\0', start_pos);
+    if (nul_pos == start_pos || nul_pos == std::string_view::npos) break;
+    on_env(args.substr(start_pos, nul_pos - start_pos));
+    start_pos = nul_pos + 1;
+  }
+  return local_argv;
+}
 
-  if (task_info(task.Unsafe(), TASK_AUDIT_TOKEN, (task_info_t)&token, &size) != KERN_SUCCESS) {
-    return absl::InternalError("task_info(TASK_AUDIT_TOKEN)");
+bool ProcessEnvironmentForPID(const struct Pid pid,
+                              absl::FunctionRef<void(std::string_view)> on_env) {
+  auto args = ProcArgsForPID(pid.pid);
+  if (!args.ok() || !ParseProcArgs(*args, on_env).ok()) return false;
+  // Checked after the read: a process that exited or exec'd during it has a
+  // different (or no) pid version.
+  audit_token_t token;
+  return santa::AuditTokenForPid(pid.pid, &token) && PidFromAuditToken(token) == pid;
+}
+
+absl::StatusOr<BackfilledProcess> LoadPID(pid_t pid) {
+  audit_token_t token;
+  if (!santa::AuditTokenForPid(pid, &token)) {
+    return absl::InternalError("task audit token");
   }
 
   char path[PROC_PIDPATHINFO_MAXSIZE];
@@ -164,8 +180,10 @@ absl::StatusOr<BackfilledProcess> LoadPID(pid_t pid) {
   }
 
   // Don't fail Process creation if args can't be recovered.
-  std::vector<std::string> args =
-      ProcessArgumentsForPID(audit_token_to_pid(token)).value_or(std::vector<std::string>());
+  std::vector<std::string> args;
+  if (auto procargs = ProcArgsForPID(audit_token_to_pid(token)); procargs.ok()) {
+    args = ParseProcArgs(*procargs, [](std::string_view) {}).value_or(std::vector<std::string>());
+  }
 
   return BackfilledProcess{
       .pid = {.pid = audit_token_to_pid(token),

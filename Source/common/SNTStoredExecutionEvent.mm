@@ -229,4 +229,14 @@
   return self.identityUnverified && !self.identityVendorMatched;
 }
 
+- (NSString*)verifiedBundleName {
+  return (self.fileBundleName.length && !self.contentAttributesUnverified) ? self.fileBundleName
+                                                                           : nil;
+}
+
+- (NSString*)applicationName {
+  // filePath comes from the kernel, so it names the file that ran even on an unverified read.
+  return self.verifiedBundleName ?: self.filePath.lastPathComponent;
+}
+
 @end

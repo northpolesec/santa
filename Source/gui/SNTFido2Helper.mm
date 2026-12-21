@@ -225,7 +225,7 @@ static const int kDeviceOperationTimeoutMS = 2000;
     if (!dev) {
       break;
     }
-    // ponytail: the budget is per device, so the prompt can be up to
+    // The budget is per device, so the prompt can be up to
     // kMaxFido2Devices times this late; share one deadline if that ever matters.
     fido_dev_set_timeout(dev, kDeviceOperationTimeoutMS);
     if ((r = fido_dev_open(dev, path)) != FIDO_OK) {

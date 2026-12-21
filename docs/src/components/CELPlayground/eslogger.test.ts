@@ -103,6 +103,48 @@ describe("convertEsloggerEvent", () => {
     expect(result.envs).toEqual({ OPTS: "--foo=bar" });
   });
 
+  it("handles duplicate and bare env names the same way as Santa", () => {
+    const missing = "SANTA_ENV_VAL_MISSING_PLACEHOLDER";
+    const cases: [string[], Record<string, string>][] = [
+      [["X=a", "X=b"], { X: "a" }],
+      [["X=a", "X"], { X: "a" }],
+      [["X", "X=a"], { X: "a" }],
+      [["X"], { X: missing }],
+      [["X=", "X=a"], { X: "" }],
+      [["DYLD_X=a", "Y=1", "DYLD_X=b", "DYLD_X=c"], { DYLD_X: "a:b:c", Y: "1" }],
+      [["DYLD_X=a", "DYLD_X"], { DYLD_X: "a" }],
+      [["DYLD_X=a", "DYLD_X="], { DYLD_X: "a:" }],
+      [["DYLDX=a", "DYLDX=b"], { DYLDX: "a" }],
+      [["dyld_x=a", "dyld_x=b"], { dyld_x: "a" }],
+    ];
+    for (const [env, want] of cases) {
+      const event = JSON.stringify({ event: { exec: { env } } });
+      const result = toObject(convertEsloggerEvent(event));
+      expect(result.envs, JSON.stringify(env)).toEqual(want);
+    }
+  });
+
+  it("builds env_values the same way as Santa", () => {
+    const cases: [string[], Record<string, string[]>][] = [
+      [[], {}],
+      [["X=a", "Y=b=c", "Z="], { X: ["a"], Y: ["b=c"], Z: [""] }],
+      [["X=a", "X=b"], { X: ["a", "b"] }],
+      [["X=a", "X", "X=b"], { X: ["a", "b"] }],
+      [["X"], { X: [] }],
+      [["X=", "X=a"], { X: ["", "a"] }],
+      [["DYLD_X=a", "Y=1", "DYLD_X=b"], { DYLD_X: ["a", "b"], Y: ["1"] }],
+      [["X", "X=a"], { X: ["a"] }],
+      [["=foo"], { "": ["foo"] }],
+      [[""], { "": [] }],
+      [["=a", "=b"], { "": ["a", "b"] }],
+    ];
+    for (const [env, want] of cases) {
+      const event = JSON.stringify({ event: { exec: { env } } });
+      const result = toObject(convertEsloggerEvent(event));
+      expect(result.env_values, JSON.stringify(env)).toEqual(want);
+    }
+  });
+
   it("handles missing optional fields", () => {
     const event = JSON.stringify({ event: { exec: {} } });
     const result = toObject(convertEsloggerEvent(event));
@@ -112,6 +154,7 @@ describe("convertEsloggerEvent", () => {
     });
     expect(result.args).toBeUndefined();
     expect(result.envs).toBeUndefined();
+    expect(result.env_values).toBeUndefined();
     expect(result.euid).toBeUndefined();
     expect(result.cwd).toBeUndefined();
   });

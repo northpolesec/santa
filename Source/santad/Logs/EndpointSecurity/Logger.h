@@ -31,7 +31,7 @@
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Serializer.h"
 #include "Source/santad/Logs/EndpointSecurity/Writers/Writer.h"
 #import "Source/santad/SNTDecisionCache.h"
-#include "Source/santad/SleighLauncher.h"
+#include "Source/santad/TelemetryExporter.h"
 
 // Forward declarations
 @class SNDProcessFlows;
@@ -64,7 +64,7 @@ class Logger : public Timer<Logger> {
 
   static std::unique_ptr<Logger> Create(
       std::shared_ptr<santa::EndpointSecurityAPI> esapi,
-      std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
+      std::unique_ptr<santa::TelemetryExporter> telemetry_exporter,
       GetExportConfigBlock getExportConfigBlock, SpoolFileClosedBlock spoolFileClosed,
       TelemetryEvent telemetry_mask, SNTEventLogType log_type, SNTDecisionCache* decision_cache,
       NSString* event_log_path, NSString* spool_log_path, size_t spool_dir_size_threshold,
@@ -73,7 +73,7 @@ class Logger : public Timer<Logger> {
       uint32_t telemetry_export_batch_threshold_size_mb,
       uint32_t telemetry_export_max_files_per_batch);
 
-  Logger(std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
+  Logger(std::unique_ptr<santa::TelemetryExporter> telemetry_exporter,
          GetExportConfigBlock getExportConfigBlock, TelemetryEvent telemetry_mask,
          uint32_t telemetry_export_timeout_seconds,
          uint32_t telemetry_export_batch_threshold_size_mb,
@@ -174,7 +174,7 @@ class Logger : public Timer<Logger> {
 
   void ExportTelemetrySerialized();
 
-  std::unique_ptr<santa::SleighLauncher> sleigh_launcher_;
+  std::unique_ptr<santa::TelemetryExporter> telemetry_exporter_;
   GetExportConfigBlock get_export_config_block_;
   TelemetryEvent telemetry_mask_;
   std::shared_ptr<santa::Serializer> serializer_;

@@ -59,6 +59,7 @@
 @property NSArray<NSString*>* pushTokenChain;
 @property NSArray<NSString*>* telemetryFilterExpressions;
 @property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSArray<SNTProcessAnnotator*>* processAnnotators;
 @property NSNumber* fullSyncInterval;
 @property NSNumber* pushNotificationsFullSyncInterval;
 @property NSNumber* clearSyncStateBeforeApply;
@@ -113,6 +114,7 @@ SNTConfigBundle* PostflightConfigBundle(SNTSyncState* syncState) {
   bundle.reconcileNetworkExtension = @(YES);
   bundle.telemetryFilterExpressions = syncState.telemetryFilterExpressions;
   bundle.celFallbackRules = syncState.celFallbackRules;
+  bundle.processAnnotators = syncState.processAnnotators;
   bundle.fullSyncInterval = syncState.fullSyncInterval;
   bundle.pushNotificationsFullSyncInterval = syncState.pushNotificationsFullSyncInterval;
 

@@ -19,6 +19,8 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SantaVnode.h"
 
+#include "Source/common/cel/Annotation.h"
+
 @class MOLCertificate;
 
 ///
@@ -91,6 +93,8 @@
 
 @property BOOL cacheable;
 @property BOOL holdAndAsk;
+/// Applied only when this execution proceeds.
+@property santa::cel::PendingAnnotations pendingAnnotations;
 @property BOOL silentAuthorization;
 @property NSNumber* authCooldownMinutes;  // nil = no caching (prompt every time)
 

@@ -86,6 +86,7 @@
     // using the offending blockable.
     if (!event.fileBundlePath) {
       reply(nil, nil, 0);
+      [clientListener invalidate];
       dispatch_semaphore_signal(sema);
       return;
     }
@@ -110,7 +111,11 @@
                                                             progress:progress];
     NSNumber* ms = [NSNumber numberWithDouble:[startTime timeIntervalSinceNow] * -1000.0];
 
-    reply(bundleHash, relatedEvents.allValues, ms);
+    // A cancelled scan stops part way, so relatedEvents covers only some of the bundle and its
+    // hash is not the bundle's hash.
+    BOOL partial = progress.isCancelled;
+    reply(partial ? nil : bundleHash, partial ? nil : relatedEvents.allValues, ms);
+    [clientListener invalidate];
     dispatch_semaphore_signal(sema);
   });
 

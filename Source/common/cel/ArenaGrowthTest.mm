@@ -13,7 +13,7 @@
 /// limitations under the License.
 
 #include "Source/common/cel/Activation.h"
-#include "Source/common/cel/CELProtoTraits.h"
+#include "Source/common/cel/CELV1.h"
 #include "Source/common/cel/Evaluator.h"
 
 #import <Foundation/Foundation.h>
@@ -57,11 +57,9 @@
   // sanitized runs cover this test.
   XCTSkip(@"Skipping under sanitizers (RSS measurement is unreliable)");
 #else
-  using ExecutableFileT = santa::cel::CELProtoTraits<true>::ExecutableFileT;
-  using AncestorT = santa::cel::CELProtoTraits<true>::AncestorT;
-  using FileDescriptorT = santa::cel::CELProtoTraits<true>::FileDescriptorT;
+  using ExecutableFileT = santa::cel::CELV1::ExecutableFileT;
 
-  auto sut = santa::cel::Evaluator<true>::Create();
+  auto sut = santa::cel::Evaluator<santa::cel::CELV1>::Create();
   if (!sut.ok()) {
     XCTFail(@"Failed to create evaluator: %.*s", (int)sut.status().message().size(),
             sut.status().message().data());
@@ -85,12 +83,15 @@
     @autoreleasepool {
       auto f = std::make_unique<ExecutableFileT>();
       f->mutable_signing_time()->set_seconds(1748436989);
-      santa::cel::Activation<true> activation(
+      santa::cel::Activation<santa::cel::CELV1> activation(
           std::move(f),
           ^std::vector<std::string>() {
             return *argsPtr;
           },
           ^std::map<std::string, std::string>() {
+            return {};
+          },
+          ^std::map<std::string, std::vector<std::string> >() {
             return {};
           },
           ^uid_t() {
@@ -101,12 +102,6 @@
           },
           ^std::string() {
             return "/usr/bin/test";
-          },
-          ^std::vector<AncestorT>() {
-            return {};
-          },
-          ^std::vector<FileDescriptorT>() {
-            return {};
           });
       auto result = sut.value()->CompileAndEvaluate(expr, activation);
       if (!result.ok()) {
@@ -130,13 +125,16 @@
     @autoreleasepool {
       auto f = std::make_unique<ExecutableFileT>();
       f->mutable_signing_time()->set_seconds(1748436989);
-      santa::cel::Activation<true> activation(
+      santa::cel::Activation<santa::cel::CELV1> activation(
           std::move(f),
           ^std::vector<std::string>() {
             return *argsPtr;
           },
           ^std::map<std::string, std::string>() {
             return {{"PATH", "/usr/bin"}, {"HOME", "/Users/test"}};
+          },
+          ^std::map<std::string, std::vector<std::string> >() {
+            return {};
           },
           ^uid_t() {
             return 501;
@@ -146,12 +144,6 @@
           },
           ^std::string() {
             return "/usr/bin/test";
-          },
-          ^std::vector<AncestorT>() {
-            return {};
-          },
-          ^std::vector<FileDescriptorT>() {
-            return {};
           });
       auto result = sut.value()->CompileAndEvaluate(expr, activation);
       if (!result.ok()) {

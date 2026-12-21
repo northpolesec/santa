@@ -16,10 +16,8 @@
 
 #import "Source/common/CoderMacros.h"
 
-// Strict "HH:MM": exactly five characters, four digits and a colon, hour and
-// minute in range. Same acceptance rule as the CEL layer's ParseHourMinute,
-// re-stated here because that header lives in the cel-cpp-heavy :CEL target
-// and this class links into santactl and the GUI.
+// Strict "HH:MM", the same rule as santa::cel::ParseHourMinute, re-stated to
+// keep this class free of abseil.
 static BOOL ParseHHMM(NSString* hhmm, int* hour, int* minute) {
   if (hhmm.length != 5 || [hhmm characterAtIndex:2] != ':') {
     return NO;

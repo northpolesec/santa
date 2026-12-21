@@ -18,7 +18,6 @@
 #import "Source/common/MOLXPCConnection.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/santasyncservice/SNTPushClientFCM.h"
-#import "Source/santasyncservice/SNTPushClientNATS.h"
 #import "Source/santasyncservice/SNTSyncManager.h"
 
 // Expose private property for testing

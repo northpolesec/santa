@@ -28,8 +28,10 @@ class ProcessTreeTestPeer : public ProcessTree {
  public:
   explicit ProcessTreeTestPeer(
       std::vector<std::unique_ptr<Annotator>>&& annotators,
-      uint64_t removal_grace_ticks = 0)
-      : ProcessTree(std::move(annotators), removal_grace_ticks) {}
+      uint64_t removal_grace_ticks = 0,
+      std::function<void(EventKind)> on_late_insert = nullptr)
+      : ProcessTree(std::move(annotators), removal_grace_ticks,
+                    std::move(on_late_insert)) {}
   std::shared_ptr<const Process> InsertInit();
 
   // Install the StepLocked test seam (ProcessTreeTestPeer is a friend of

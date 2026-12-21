@@ -1,3 +1,4 @@
+load("@@//:helper.bzl", "SANTA_MINIMUM_OS_VERSION")
 load("@rules_apple//apple:macos.bzl", "macos_command_line_application")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
@@ -21,7 +22,7 @@ macos_command_line_application(
         "--force",
         "--options library,kill,runtime",
     ],
-    minimum_os_version = "14.0",
+    minimum_os_version = SANTA_MINIMUM_OS_VERSION,
     provisioning_profile = select({
         ":adhoc_build": None,
         "//conditions:default": "@profiles//:santa_dev",

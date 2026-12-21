@@ -26,16 +26,10 @@
 #import "Source/common/SNTSIPStatus.h"
 #import "Source/common/SNTStoredEvent.h"
 #import "Source/common/SNTStoredExecutionEvent.h"
-#import "Source/common/SNTStoredFileAccessEvent.h"
-#import "Source/common/SNTStoredNetworkFlowEvent.h"
-#import "Source/common/SNTStoredNetworkMountEvent.h"
-#import "Source/common/SNTStoredProcess.h"
-#import "Source/common/SNTStoredTemporaryAdminModeAuditEvent.h"
-#import "Source/common/SNTStoredTemporaryMonitorModeAuditEvent.h"
 #import "Source/common/SNTSyncConstants.h"
 #import "Source/common/SNTSystemInfo.h"
 #import "Source/common/SNTXPCControlInterface.h"
-#import "Source/santasyncservice/SNTPushClientNATS.h"
+#import "Source/santasyncservice/SNTPushClientFCM.h"
 #import "Source/santasyncservice/SNTPushNotifications.h"
 #import "Source/santasyncservice/SNTSyncEventUpload.h"
 #import "Source/santasyncservice/SNTSyncManager.h"
@@ -44,6 +38,7 @@
 #import "Source/santasyncservice/SNTSyncRuleDownload.h"
 #import "Source/santasyncservice/SNTSyncStage.h"
 #import "Source/santasyncservice/SNTSyncState.h"
+#import "Source/santasyncservice/SNTSyncTest.h"
 
 @interface SNTSyncStage (XSSI)
 - (NSData*)stripXssi:(NSData*)data;
@@ -63,32 +58,7 @@
 @property NSUInteger persistedFullSyncInterval;
 @end
 
-@interface SNTPushClientNATS (Testing)
-@property(nonatomic, readwrite) NSUInteger fullSyncInterval;
-@end
-
-@interface SNTSyncTest : XCTestCase
-@property SNTSyncState* syncState;
-@property id<SNTDaemonControlXPC> daemonConnRop;
-@property id configMock;
-@property id siMock;
-@end
-
-// The SNTSyncTestV2 subclass will re-run all tests with `self.syncState.isSyncV2 == YES`
-@interface SNTSyncTestV2 : SNTSyncTest
-@end
-@implementation SNTSyncTestV2
-- (BOOL)runV2Tests {
-  return YES;
-}
-@end
-
 @implementation SNTSyncTest
-
-- (BOOL)runV2Tests {
-  // The base class runs sync v1 tests
-  return NO;
-}
 
 - (void)setUp {
   [super setUp];
@@ -119,23 +89,10 @@
   self.syncState.syncBaseURL = [NSURL URLWithString:@"https://myserver.local/"];
   self.syncState.machineID = @"50C7E1EB-2EF5-42D4-A084-A7966FC45A95";
   self.syncState.machineOwner = @"username1";
-
-  self.syncState.isSyncV2 = [self runV2Tests];
 }
 
 #pragma mark Test Helpers
 
-/**
-  Stub out dataTaskWithRequest:completionHandler:
-
-  @param respData The HTTP body to return.
-  @param resp The NSHTTPURLResponse to return. If nil, a basic 200 response will be sent.
-  @param err The error object to return to the handler.
-  @param validateBlock Use to validate the request is the one intended to be stubbed.
-      You can also use this block to verify details of the request using XCTAssert*
-      macros but you must return YES to indicate the request is the one intended to
-      be stubbed. Returning NO means this stub is not applied.
-*/
 - (void)stubRequestBody:(NSData*)respData
                response:(NSURLResponse*)resp
                   error:(NSError*)err
@@ -170,34 +127,16 @@
                                    headerFields:headerDict];
 }
 
-/**
-  Parses the JSON dictionary from the HTTP body of a request.
-
-  @param request The request to parse the dictionary from.
-  @returns The JSON dictionary or nil if parsing failed.
-*/
 - (NSDictionary*)dictFromRequest:(NSURLRequest*)request {
   NSData* bod = [request HTTPBody];
   if (bod) return [NSJSONSerialization JSONObjectWithData:bod options:0 error:NULL];
   return nil;
 }
 
-/**
-  Generate a JSON data body from a dictionary
-
-  @param dict, The dictionary of values
-  @return A JSON-encoded representation of the dictionary as NSData
-*/
 - (NSData*)dataFromDict:(NSDictionary*)dict {
   return [NSJSONSerialization dataWithJSONObject:dict options:0 error:NULL];
 }
 
-/**
-  Return data from a file in the Resources folder of the test bundle.
-
-  @param file, The name of the file.
-  @returns The contents of the named file, or nil.
-*/
 - (NSData*)dataFromFixture:(NSString*)file {
   NSString* path = [[NSBundle bundleForClass:[self class]] pathForResource:file ofType:nil];
   XCTAssertNotNil(path, @"failed to load testdata: %@", file);
@@ -429,9 +368,7 @@
                 error:nil
         validateBlock:^BOOL(NSURLRequest* req) {
           NSData* gotReqData = [req HTTPBody];
-          NSData* expectedReqData =
-              [self dataFromFixture:(self.syncState.isSyncV2) ? @"sync_preflight_request_v2.json"
-                                                              : @"sync_preflight_request.json"];
+          NSData* expectedReqData = [self dataFromFixture:@"sync_preflight_request.json"];
 
           NSString* gotReq = [[NSString alloc] initWithData:gotReqData
                                                    encoding:NSUTF8StringEncoding];
@@ -483,7 +420,9 @@
   [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
 
   XCTAssertTrue([sut sync]);
-  XCTAssertNil(self.syncState.removableMediaAction);
+  NSString* wantAction = self.syncState.isSyncV2 ? @"" : nil;
+  XCTAssertEqualObjects(self.syncState.removableMediaAction, wantAction);
+  XCTAssertEqualObjects(self.syncState.encryptedRemovableMediaAction, wantAction);
   XCTAssertNil(self.syncState.bannedUSBBlockMessage);
   XCTAssertNil(self.syncState.remountUSBBlockMessage);
   XCTAssertNil(self.syncState.bannedBlockMessage);
@@ -516,219 +455,18 @@
   XCTAssertNil(self.syncState.overrideFileAccessAction);
 }
 
-- (void)preflightBlockMessages:(NSString*)msg {
+- (void)testPreflightIgnoresUnknownResponseField {
   [self setupDefaultDaemonConnResponses];
   SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
 
-  NSString* json = [NSString
-      stringWithFormat:@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-                       @"\"banned_block_message\": \"%@\", \"unknown_block_message\": \"%@\"}",
-                       msg, msg];
-  [self stubRequestBody:[json dataUsingEncoding:NSUTF8StringEncoding]
-               response:nil
-                  error:nil
-          validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  if (self.syncState.isSyncV2) {
-    XCTAssertEqualObjects(self.syncState.bannedBlockMessage, msg);
-    XCTAssertEqualObjects(self.syncState.unknownBlockMessage, msg);
-  } else {
-    // Sync v1 has no such field, so the key is ignored.
-    XCTAssertNil(self.syncState.bannedBlockMessage);
-    XCTAssertNil(self.syncState.unknownBlockMessage);
-  }
-}
-
-- (void)testPreflightBlockMessages {
-  [self preflightBlockMessages:@"Ask IT before installing apps"];
-}
-
-- (void)testPreflightEmptyBlockMessages {
-  // An empty message is kept: it removes the message synced earlier.
-  // ponytail: the only test that an explicit "" on the wire reaches sync state as @"" (not nil);
-  // the bundle and configurator tests start from @"" and can't catch a dropped clear.
-  [self preflightBlockMessages:@""];
-}
-
-- (void)testPreflightUSBBlockMessages {
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData =
-      [@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-       @"\"banned_removable_media_block_message\": \"USB storage is blocked\", "
-       @"\"remount_removable_media_block_message\": \"\"}" dataUsingEncoding:NSUTF8StringEncoding];
+  NSData* respData = [@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
+                      @"\"not_a_sync_field\": \"X\"}" dataUsingEncoding:NSUTF8StringEncoding];
 
   [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
 
   XCTAssertTrue([sut sync]);
-  if (self.syncState.isSyncV2) {
-    XCTAssertEqualObjects(self.syncState.bannedUSBBlockMessage, @"USB storage is blocked");
-    // An empty message is kept: it removes the message synced earlier.
-    XCTAssertEqualObjects(self.syncState.remountUSBBlockMessage, @"");
-  } else {
-    // Sync v1 has no such fields, so the keys are ignored.
-    XCTAssertNil(self.syncState.bannedUSBBlockMessage);
-    XCTAssertNil(self.syncState.remountUSBBlockMessage);
-  }
-}
-
-- (void)testPreflightNetworkExtension {
-  // network_extension is only parsed on the v2 sync path (HandleV2Responses). The DNS upstream
-  // timeout is no longer a sync field; only enable + flow_default_action are carried.
-  if (!self.syncState.isSyncV2) return;
-
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData =
-      [@"{\"client_mode\": \"MONITOR\", \"batch_size\": 100, \"network_extension\": "
-       @"{\"enable\": true, \"flow_default_action\": \"NETWORK_FLOW_DEFAULT_ACTION_DENY\"}}"
-          dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertNotNil(self.syncState.networkExtensionSettings);
-  XCTAssertTrue(self.syncState.networkExtensionSettings.enable);
-  XCTAssertEqual(self.syncState.networkExtensionSettings.flowDefaultAction,
-                 SNTNetworkFlowDefaultActionDeny);
-}
-
-- (void)testPreflightExecutableIntegrityPolicy {
-  // executable_integrity_policy is a sync v2-only field.
-  if (!self.syncState.isSyncV2) return;
-
-  NSDictionary<NSString*, NSNumber*>* wire = @{
-    @"ENFORCE" : @(SNTExecutableIntegrityPolicyEnforce),
-    @"REPORT" : @(SNTExecutableIntegrityPolicyReport),
-    @"IGNORE" : @(SNTExecutableIntegrityPolicyIgnore),
-  };
-  for (NSString* name in wire) {
-    [self setupDefaultDaemonConnResponses];
-    // OCMock applies the first matching stub, so each response needs a fresh session.
-    self.syncState.session = OCMClassMock([NSURLSession class]);
-    self.syncState.executableIntegrityPolicy = nil;
-    SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-    NSData* respData =
-        [[NSString stringWithFormat:@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-                                    @"\"executable_integrity_policy\": \"%@\"}",
-                                    name] dataUsingEncoding:NSUTF8StringEncoding];
-
-    [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-    XCTAssertTrue([sut sync]);
-    XCTAssertEqualObjects(self.syncState.executableIntegrityPolicy, wire[name], @"%@", name);
-  }
-}
-
-- (void)testPreflightExecutableIntegrityPolicyAbsent {
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData = [@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100}"
-      dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertEqual(self.syncState.clientMode, SNTClientModeLockdown);
-  XCTAssertNil(self.syncState.executableIntegrityPolicy);
-}
-
-- (void)testPreflightExecutableIntegrityPolicyUnspecifiedClearsSyncState {
-  if (!self.syncState.isSyncV2) return;
-
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData =
-      [@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-       @"\"executable_integrity_policy\": "
-       @"\"EXECUTABLE_INTEGRITY_POLICY_UNSPECIFIED\"}" dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertEqualObjects(self.syncState.executableIntegrityPolicy,
-                        @(SNTExecutableIntegrityPolicyUnknown));
-}
-
-- (void)testPreflightExecutableIntegrityPolicyUnknownValueLeavesSyncStateUnset {
-  if (!self.syncState.isSyncV2) return;
-
-  // A number is kept by the parser as an open enum value; an unknown name is dropped as absent.
-  // 4 and BLOCK_CHANGED are from the pre-release numbering.
-  for (NSString* value in
-       @[ @"99", @"4", @"\"EXECUTABLE_INTEGRITY_POLICY_FROM_THE_FUTURE\"", @"\"BLOCK_CHANGED\"" ]) {
-    [self setupDefaultDaemonConnResponses];
-    // OCMock applies the first matching stub, so each response needs a fresh session.
-    self.syncState.session = OCMClassMock([NSURLSession class]);
-    // Non-default seed: catches an arm that clears it.
-    self.syncState.executableIntegrityPolicy = @(SNTExecutableIntegrityPolicyReport);
-    SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-    NSData* respData =
-        [[NSString stringWithFormat:@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-                                    @"\"executable_integrity_policy\": %@}",
-                                    value] dataUsingEncoding:NSUTF8StringEncoding];
-
-    [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-    XCTAssertTrue([sut sync]);
-    XCTAssertEqual(self.syncState.clientMode, SNTClientModeLockdown);
-    XCTAssertEqualObjects(self.syncState.executableIntegrityPolicy,
-                          @(SNTExecutableIntegrityPolicyReport), @"executable_integrity_policy: %@",
-                          value);
-  }
-}
-
-- (void)testPreflightDisableExecutableIntegrityRecheck {
-  // disable_executable_integrity_recheck is a sync v2-only field.
-  if (!self.syncState.isSyncV2) return;
-
-  NSDictionary<NSString*, NSNumber*>* cases = @{
-    @"{\"disable_executable_integrity_recheck\": true}" : @(SNTSyncedBoolTrue),
-    @"{\"disable_executable_integrity_recheck\": false}" : @(SNTSyncedBoolFalse),
-    @"{}" : @(SNTSyncedBoolUnset),
-  };
-  for (NSString* body in cases) {
-    [self setupDefaultDaemonConnResponses];
-    // OCMock applies the first matching stub, so each response needs a fresh session.
-    self.syncState.session = OCMClassMock([NSURLSession class]);
-    self.syncState.disableExecutableIntegrityRecheck = SNTSyncedBoolTrue;
-    SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-    [self stubRequestBody:[body dataUsingEncoding:NSUTF8StringEncoding]
-                 response:nil
-                    error:nil
-            validateBlock:nil];
-
-    XCTAssertTrue([sut sync]);
-    XCTAssertEqual(self.syncState.disableExecutableIntegrityRecheck, cases[body].integerValue,
-                   @"%@", body);
-  }
-}
-
-- (void)testPreflightExecutableIntegrityPolicyNeverSetBySyncV1 {
-  if (self.syncState.isSyncV2) return;
-
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData =
-      [@"{\"client_mode\": \"LOCKDOWN\", \"batch_size\": 100, "
-       @"\"executable_integrity_policy\": \"REPORT\"}" dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  // Proof the v1 path actually ran and applied the rest of the response.
   XCTAssertEqual(self.syncState.clientMode, SNTClientModeLockdown);
   XCTAssertEqual(self.syncState.eventBatchSize, 100);
-  XCTAssertNil(self.syncState.executableIntegrityPolicy);
 }
 
 - (void)testReschedulePreflightFail {
@@ -741,7 +479,10 @@
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
   id smPartialMock = OCMPartialMock(sm);
   OCMStub([smPartialMock startReachability]);
-  sm.pushNotifications = [[SNTPushClientNATS alloc] initWithSyncDelegate:nil];
+  id<SNTPushNotificationsClientDelegate> pushClient =
+      OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  OCMStub([pushClient fullSyncInterval]).andReturn(kDefaultPushNotificationsFullSyncInterval);
+  sm.pushNotifications = pushClient;
 
   // Simulate preflight failure
   OCMStub([(SNTSyncPreflight*)mockPreflight sync]).andReturn(NO);
@@ -765,9 +506,10 @@
   OCMStub([smPartialMock startReachability]);
 
   // Simulate a previously received updated push interval
-  SNTPushClientNATS* nats = [[SNTPushClientNATS alloc] initWithSyncDelegate:nil];
-  nats.fullSyncInterval = 2;
-  sm.pushNotifications = nats;
+  id<SNTPushNotificationsClientDelegate> pushClient =
+      OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  OCMStub([pushClient fullSyncInterval]).andReturn((NSUInteger)2);
+  sm.pushNotifications = pushClient;
 
   // Simulate preflight failure
   OCMStub([(SNTSyncPreflight*)mockPreflight sync]).andReturn(NO);
@@ -776,46 +518,6 @@
   OCMExpect([smPartialMock rescheduleTimerQueue:sm.fullSyncTimer secondsFromNow:2]);
   [sm preflightWithSyncState:ss];
   XCTAssertTrue(OCMVerifyAll(smPartialMock));
-}
-
-- (void)testPreflightModeTransitionRevoke {
-  if (![self runV2Tests]) {
-    // This feature is not in v1 sync
-    return;
-  }
-
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData =
-      [@"{\"mode_transition\": { \"revoke\": true }}" dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertEqual(self.syncState.modeTransition.type, SNTModeTransitionTypeRevoke);
-}
-
-- (void)testPreflightModeTransitionOnDemand {
-  if (![self runV2Tests]) {
-    // This feature is not in v1 sync
-    return;
-  }
-
-  [self setupDefaultDaemonConnResponses];
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  NSData* respData = [@"{\"mode_transition\": "
-                      @"{ \"on_demand_monitor_mode\": "
-                      @"{ \"max_minutes\": 100, \"default_duration_minutes\": 50 } } }"
-      dataUsingEncoding:NSUTF8StringEncoding];
-
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertEqual(self.syncState.modeTransition.type, SNTModeTransitionTypeOnDemand);
-  XCTAssertEqualObjects(self.syncState.modeTransition.maxMinutes, @(100));
-  XCTAssertEqualObjects(self.syncState.modeTransition.defaultDurationMinutes, @(50));
 }
 
 - (void)testPreflightDatabaseCounts {
@@ -829,16 +531,10 @@
       .teamID = 3,
       .signingID = 123,
       .cdhash = 11,
-      .fileAccess = 513,
-      .networkFlow = 77,
   };
 
   OCMStub([self.daemonConnRop
       databaseRuleCounts:([OCMArg invokeBlockWithArgs:OCMOCK_VALUE(ruleCounts), nil])]);
-  // Report santanetd as not loaded so preflight's bounded version query returns
-  // immediately rather than waiting out its 2s timeout.
-  OCMStub([self.daemonConnRop
-      networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:[NSNull null], nil])]);
 
   [self stubRequestBody:nil
                response:nil
@@ -852,72 +548,23 @@
             XCTAssertEqualObjects(requestDict[kTransitiveRuleCount], @(ruleCounts.transitive));
             XCTAssertEqualObjects(requestDict[kTeamIDRuleCount], @(ruleCounts.teamID));
             XCTAssertEqualObjects(requestDict[kSigningIDRuleCount], @(ruleCounts.signingID));
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[kFileAccessRuleCount], @(ruleCounts.fileAccess));
-              XCTAssertEqualObjects(requestDict[kNetworkFlowRuleCount], @(ruleCounts.networkFlow));
-            } else {
-              XCTAssertNil(requestDict[kFileAccessRuleCount]);
-              XCTAssertNil(requestDict[kNetworkFlowRuleCount]);
-            }
             return YES;
           }];
 
   [sut sync];
 }
 
-- (void)testPreflightSantanetdVersion {
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  OCMStub([self.daemonConnRop
-      networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:@{
-        @"CFBundleVersion" : @"2025.7.700000000"
-      },
-                                                                           nil])]);
-  // No on-disk bundled version, so the reported value is the loaded version
-  // alone (and independent of what is installed on the test host).
-  OCMStub([self.siMock santanetdBundledVersion]).andReturn(nil);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"santanetd_version"], @"2025.7.700000000");
-            } else {
-              XCTAssertNil(requestDict[@"santanetd_version"]);
-            }
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-// Sync v2 reports the effective policy; v1 has no field for it and does not ask santad.
+// Sync v1 does not ask santad for the policy.
 - (void)testPreflightReportsExecutableIntegrityPolicy {
   SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
 
-  if (self.syncState.isSyncV2) {
-    OCMStub([self.daemonConnRop
-        executableIntegrityPolicy:([OCMArg
-                                      invokeBlockWithArgs:OCMOCK_VALUE(
-                                                              SNTExecutableIntegrityPolicyIgnore),
-                                                          nil])]);
-  } else {
-    OCMReject([self.daemonConnRop executableIntegrityPolicy:OCMOCK_ANY]);
-  }
+  OCMReject([self.daemonConnRop executableIntegrityPolicy:OCMOCK_ANY]);
 
   __block BOOL checked = NO;
   [self stubRequestBody:nil
                response:nil
                   error:nil
           validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"executable_integrity_policy"], @"IGNORE");
-            } else {
-              XCTAssertNil(requestDict[@"executable_integrity_policy"]);
-            }
             checked = YES;
             return YES;
           }];
@@ -925,77 +572,6 @@
   [sut sync];
   XCTAssertTrue(checked);
   OCMVerifyAll(self.daemonConnRop);
-}
-
-- (void)testPreflightSantanetdVersionOmittedWhenUnavailable {
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  OCMStub([self.daemonConnRop
-      networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:[NSNull null], nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            XCTAssertNil(requestDict[@"santanetd_version"]);
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-- (void)testPreflightSantanetdVersionWithMatchingBundle {
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  OCMStub([self.daemonConnRop
-      networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:@{
-        @"CFBundleVersion" : @"2025.7.700000000"
-      },
-                                                                           nil])]);
-  OCMStub([self.siMock santanetdBundledVersion]).andReturn(@"2025.7.700000000");
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"santanetd_version"], @"2025.7.700000000");
-            } else {
-              XCTAssertNil(requestDict[@"santanetd_version"]);
-            }
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-- (void)testPreflightSantanetdVersionWithBundledMismatch {
-  SNTSyncPreflight* sut = [[SNTSyncPreflight alloc] initWithState:self.syncState];
-
-  OCMStub([self.daemonConnRop
-      networkExtensionLoadedBundleVersionInfo:([OCMArg invokeBlockWithArgs:@{
-        @"CFBundleVersion" : @"2025.7.700000000"
-      },
-                                                                           nil])]);
-  OCMStub([self.siMock santanetdBundledVersion]).andReturn(@"2025.8.800000000");
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"santanetd_version"],
-                                    @"2025.7.700000000 (bundled: 2025.8.800000000)");
-            } else {
-              XCTAssertNil(requestDict[@"santanetd_version"]);
-            }
-            return YES;
-          }];
-
-  [sut sync];
 }
 
 - (void)testPreflightRulesHash {
@@ -1008,13 +584,6 @@
           validateBlock:^BOOL(NSURLRequest* req) {
             NSDictionary* requestDict = [self dictFromRequest:req];
             XCTAssertEqualObjects(requestDict[@"rulesHash"], @"the-hash");
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"fileAccessRulesHash"], @"the-faa-hash");
-              XCTAssertEqualObjects(requestDict[@"network_flow_rules_hash"], @"the-nf-hash");
-            } else {
-              XCTAssertNil(requestDict[@"fileAccessRulesHash"]);
-              XCTAssertNil(requestDict[@"network_flow_rules_hash"]);
-            }
             return YES;
           }];
 
@@ -1359,276 +928,7 @@
             XCTAssertEqualObjects(event[@"access_time"], @(1753333333));
 
             events = requestDict[@"audit_events"];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqual(events.count, 2);
-
-              event = events[0];
-              XCTAssertEqualObjects(event[@"timestamp"], @"1767128207");
-              XCTAssertEqualObjects(event[@"temporary_monitor_mode"][@"session_id"],
-                                    @"my_test_enter_uuid");
-              XCTAssertEqualObjects(event[@"temporary_monitor_mode"][@"enter"][@"reason"],
-                                    @"REASON_ON_DEMAND");
-              XCTAssertEqualObjects(event[@"temporary_monitor_mode"][@"enter"][@"seconds"], @"123");
-
-              event = events[1];
-              XCTAssertEqualObjects(event[@"timestamp"], @"1767128207");
-              XCTAssertEqualObjects(event[@"temporary_monitor_mode"][@"session_id"],
-                                    @"my_test_leave_uuid");
-              XCTAssertEqualObjects(event[@"temporary_monitor_mode"][@"leave"][@"reason"],
-                                    @"REASON_REVOKED");
-            } else {
-              XCTAssertEqual(events.count, 0);
-            }
-
-            events = requestDict[@"network_mount_events"];
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqual(events.count, 2);
-
-              event = events[0];
-              XCTAssertNotNil(event[@"uuid"]);
-              XCTAssertEqualObjects(event[@"mount_from"], @"//server.example.com/share");
-              XCTAssertEqualObjects(event[@"mount_on"], @"/Volumes/share");
-              XCTAssertEqualObjects(event[@"fs_type"], @"smbfs");
-
-              event = events[1];
-              XCTAssertNotNil(event[@"uuid"]);
-              XCTAssertEqualObjects(event[@"mount_from"], @"nfs-server.example.com:/export/data");
-              XCTAssertEqualObjects(event[@"mount_on"], @"/Volumes/nfs-data");
-              XCTAssertEqualObjects(event[@"fs_type"], @"nfs");
-            } else {
-              XCTAssertEqual(events.count, 0);
-            }
-
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-- (void)testMessageForNetworkFlowEventMapsAllFields {
-  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
-  self.syncState.eventBatchSize = 50;
-
-  // A v1-uploadable event so a request is always sent; NetworkFlowEvents are v2-only.
-  SNTStoredExecutionEvent* exec = [[SNTStoredExecutionEvent alloc] init];
-  exec.decision = SNTEventStateBlockBinary;
-  exec.fileSHA256 = @"exec-sha256";
-
-  // Three flow events exercise the decision mapping (Allow/Block/Audit).
-  SNTStoredNetworkFlowEvent* allow = [[SNTStoredNetworkFlowEvent alloc] init];
-  allow.decision = SNTNetworkFlowDecisionAllow;
-
-  SNTStoredNetworkFlowEvent* block = [[SNTStoredNetworkFlowEvent alloc] init];
-  block.remoteAddress = @"93.184.216.34";
-  block.remotePort = 443;
-  block.localAddress = @"10.0.0.2";
-  block.localPort = 51000;
-  block.protocol = 6;
-  block.socketFamily = SNTNetworkFlowSocketFamilyINET;
-  block.direction = SNTNetworkFlowDirectionOutgoing;
-  block.hostname = @"example.com";
-  block.flowTime = [NSDate dateWithTimeIntervalSince1970:1700000123];
-  block.decision = SNTNetworkFlowDecisionBlock;
-  block.decisionTier = SNTNetworkFlowTierDomain;
-  block.ruleId = 7;
-  block.ruleName = @"block-example";
-  block.competingRuleIds = @[ @(3), @(5) ];
-  block.totalCompetingRuleCount = 12;
-  block.eventDedupeKey = @"TEAM:com.apple.curl|7|example.com";  // santa-internal, never uploaded
-  block.uiDedupeKey = @"4242:1|7|example.com";                  // santa-internal, never uploaded
-  block.customMsg = @"Contact IT before reaching this host";    // rule property, never uploaded
-  block.customURL = @"https://example.com/why";                 // rule property, never uploaded
-  block.ttyPath = @"/dev/ttys003";                              // santa-internal, never uploaded
-  block.process.filePath = @"/usr/bin/curl";
-  block.process.cdhash = @"deadbeef";
-  block.process.fileSHA256 = @"abc123";
-  block.process.signingID = @"com.apple.curl";
-  block.process.teamID = @"APPLE";
-  block.process.pid = @(4242);
-  block.process.parent = [[SNTStoredProcess alloc] init];
-  block.process.parent.filePath = @"/sbin/launchd";
-  block.process.parent.pid = @(1);
-
-  // An audited DNS question.
-  SNTStoredNetworkFlowEvent* audit = [[SNTStoredNetworkFlowEvent alloc] init];
-  audit.decision = SNTNetworkFlowDecisionAudit;
-  audit.dnsQuestion = YES;
-  audit.dnsQtype = 65;
-
-  NSArray* events = @[ exec, allow, block, audit ];
-
-  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            NSArray* flows = requestDict[@"network_flow_events"];
-
-            if (!self.syncState.isSyncV2) {
-              XCTAssertNil(flows);  // v2-only; never uploaded under v1
-              return YES;
-            }
-
-            XCTAssertEqual(flows.count, 3);
-
-            // 3-way decision mapping.
-            XCTAssertEqualObjects(flows[0][@"decision"], @"NETWORK_FLOW_DECISION_ALLOW");
-            XCTAssertEqualObjects(flows[1][@"decision"], @"NETWORK_FLOW_DECISION_BLOCK");
-            XCTAssertEqualObjects(flows[2][@"decision"], @"NETWORK_FLOW_DECISION_AUDIT");
-
-            // Every mapped field, asserted on the fully-populated (blocked) event.
-            // NetworkFlowEvent's own proto fields carry no json_name, so they
-            // serialize lowerCamelCase; the nested Process fields keep snake_case.
-            NSDictionary* f = flows[1];
-            XCTAssertEqualObjects(f[@"remoteAddress"], @"93.184.216.34");
-            XCTAssertEqualObjects(f[@"remotePort"], @(443));
-            XCTAssertEqualObjects(f[@"localAddress"], @"10.0.0.2");
-            XCTAssertEqualObjects(f[@"localPort"], @(51000));
-            XCTAssertEqualObjects(f[@"protocol"], @(6));
-            XCTAssertEqualObjects(f[@"socketFamily"], @"NETWORK_FLOW_SOCKET_FAMILY_INET");
-            XCTAssertEqualObjects(f[@"direction"], @"NETWORK_FLOW_DIRECTION_OUTGOING");
-            XCTAssertEqualObjects(f[@"hostname"], @"example.com");
-            XCTAssertEqualObjects(f[@"decisionTier"], @"NETWORK_FLOW_TIER_DOMAIN");
-            XCTAssertEqualObjects(f[@"ruleId"], @"7");  // int64 -> JSON string
-            XCTAssertEqualObjects(f[@"ruleName"], @"block-example");
-            XCTAssertEqualObjects(f[@"competingRuleIds"], (@[ @"3", @"5" ]));  // int64 -> strings
-            XCTAssertEqualObjects(f[@"totalCompetingRuleCount"], @(12));
-            XCTAssertEqualObjects(f[@"flowTime"], @(1700000123));
-
-            NSArray* chain = f[@"processChain"];
-            XCTAssertEqual(chain.count, 2);
-            XCTAssertEqualObjects(chain[0][@"file_path"], @"/usr/bin/curl");
-            XCTAssertEqualObjects(chain[0][@"cdhash"], @"deadbeef");
-            XCTAssertEqualObjects(chain[0][@"file_sha256"], @"abc123");
-            XCTAssertEqualObjects(chain[0][@"signing_id"], @"com.apple.curl");
-            XCTAssertEqualObjects(chain[0][@"team_id"], @"APPLE");
-            XCTAssertEqualObjects(chain[0][@"pid"], @(4242));
-            XCTAssertEqualObjects(chain[1][@"file_path"], @"/sbin/launchd");
-            XCTAssertEqualObjects(chain[1][@"pid"], @(1));
-
-            // Internal dedup keys are never serialized to the proto.
-            XCTAssertNil(f[@"eventDedupeKey"]);
-            XCTAssertNil(f[@"uiDedupeKey"]);
-
-            // Rule block-feedback text is santad-local; never serialized to the proto.
-            XCTAssertNil(f[@"customMsg"]);
-            XCTAssertNil(f[@"customUrl"]);
-            XCTAssertNil(f[@"ttyPath"]);
-
-            // dns_question is set only for a DNS question decision.
-            XCTAssertNil(f[@"dnsQuestion"]);
-            XCTAssertEqualObjects(flows[2][@"dnsQuestion"][@"qtype"], @(65));
-
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-- (void)testEventUploadTemporaryAdminMode {
-  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
-  self.syncState.eventBatchSize = 50;
-
-  NSArray* events = @[
-    [[SNTStoredTemporaryAdminModeEnterAuditEvent alloc]
-             initWithUUID:@"tam_enter_uuid"
-                 username:@"alice"
-                  seconds:300
-                   reason:SNTTemporaryAdminModeEnterReasonOnDemand
-        userJustification:@"installing software"],
-    [[SNTStoredTemporaryAdminModeLeaveAuditEvent alloc]
-        initWithUUID:@"tam_leave_uuid"
-            username:@"alice"
-              reason:SNTTemporaryAdminModeLeaveReasonSessionExpired],
-    [[SNTStoredTemporaryAdminModeDeniedAuditEvent alloc]
-        initWithUUID:@"tam_denied_uuid"
-            username:@"bob"
-              reason:SNTTemporaryAdminModeDeniedReasonJustificationRequired],
-  ];
-
-  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSArray* auditEvents = [self dictFromRequest:req][@"audit_events"];
-
-            // Audit events only upload on sync v2.
-            if (!self.syncState.isSyncV2) {
-              XCTAssertEqual(auditEvents.count, 0);
-              return YES;
-            }
-
-            XCTAssertEqual(auditEvents.count, 3);
-
-            NSDictionary* enter = auditEvents[0][@"temporary_admin_mode"];
-            XCTAssertEqualObjects(enter[@"session_id"], @"tam_enter_uuid");
-            XCTAssertEqualObjects(enter[@"enter"][@"reason"], @"REASON_ON_DEMAND");
-            XCTAssertEqualObjects(enter[@"enter"][@"seconds"], @"300");
-            XCTAssertEqualObjects(enter[@"enter"][@"username"], @"alice");
-            XCTAssertEqualObjects(enter[@"enter"][@"userJustification"], @"installing software");
-
-            NSDictionary* leave = auditEvents[1][@"temporary_admin_mode"];
-            XCTAssertEqualObjects(leave[@"session_id"], @"tam_leave_uuid");
-            XCTAssertEqualObjects(leave[@"leave"][@"reason"], @"REASON_EXPIRY");
-            XCTAssertEqualObjects(leave[@"leave"][@"username"], @"alice");
-
-            NSDictionary* denied = auditEvents[2][@"temporary_admin_mode"];
-            XCTAssertEqualObjects(denied[@"session_id"], @"tam_denied_uuid");
-            XCTAssertEqualObjects(denied[@"denied"][@"reason"], @"REASON_JUSTIFICATION_REQUIRED");
-            XCTAssertEqualObjects(denied[@"denied"][@"username"], @"bob");
-            // The denied event carries no justification (dropped from the proto).
-            XCTAssertNil(denied[@"denied"][@"userJustification"]);
-
-            return YES;
-          }];
-
-  [sut sync];
-}
-
-- (void)testEventUploadTemporaryAdminModeSessionPresenceLeaveReasons {
-  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
-  self.syncState.eventBatchSize = 50;
-
-  NSArray* events = @[
-    [[SNTStoredTemporaryAdminModeLeaveAuditEvent alloc]
-        initWithUUID:@"tam_lock_uuid"
-            username:@"alice"
-              reason:SNTTemporaryAdminModeLeaveReasonScreenLocked],
-    [[SNTStoredTemporaryAdminModeLeaveAuditEvent alloc]
-        initWithUUID:@"tam_session_end_uuid"
-            username:@"alice"
-              reason:SNTTemporaryAdminModeLeaveReasonSessionEnded],
-  ];
-
-  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSArray* auditEvents = [self dictFromRequest:req][@"audit_events"];
-
-            // Audit events only upload on sync v2.
-            if (!self.syncState.isSyncV2) {
-              XCTAssertEqual(auditEvents.count, 0);
-              return YES;
-            }
-
-            XCTAssertEqual(auditEvents.count, 2);
-
-            NSDictionary* lock = auditEvents[0][@"temporary_admin_mode"];
-            XCTAssertEqualObjects(lock[@"session_id"], @"tam_lock_uuid");
-            XCTAssertEqualObjects(lock[@"leave"][@"reason"], @"REASON_SCREEN_LOCKED");
-            XCTAssertEqualObjects(lock[@"leave"][@"username"], @"alice");
-
-            NSDictionary* sessionEnd = auditEvents[1][@"temporary_admin_mode"];
-            XCTAssertEqualObjects(sessionEnd[@"session_id"], @"tam_session_end_uuid");
-            XCTAssertEqualObjects(sessionEnd[@"leave"][@"reason"], @"REASON_SESSION_ENDED");
-            XCTAssertEqualObjects(sessionEnd[@"leave"][@"username"], @"alice");
+            XCTAssertEqual(events.count, 0);
 
             return YES;
           }];
@@ -1649,8 +949,6 @@
                                                         fromData:eventData
                                                            error:&err];
   XCTAssertNil(err);
-  ((SNTStoredExecutionEvent*)events.firstObject).fileBundleCategory =
-      @"public.app-category.developer-tools";
 
   OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
 
@@ -1667,12 +965,6 @@
 
             NSDictionary* event = [events firstObject];
             XCTAssertEqualObjects(event[kFileBundleID], @"com.luckymarmot.Paw");
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(event[kFileBundleCategory],
-                                    @"public.app-category.developer-tools");
-            } else {
-              XCTAssertNil(event[kFileBundleCategory]);
-            }
             XCTAssertEqualObjects(event[kFileBundlePath], @"/Applications/Paw.app");
             XCTAssertEqualObjects(event[kFileBundleVersion], @"2003004001");
             XCTAssertEqualObjects(event[kFileBundleShortVersionString], @"2.3.4");
@@ -1725,11 +1017,47 @@
 
   XCTAssertTrue([sut sync]);
 
-  if (self.syncState.isSyncV2) {
-    XCTAssertEqual(requestCount, 7);
-  } else {
-    XCTAssertEqual(requestCount, 3);
-  }
+  XCTAssertEqual(requestCount, 3);
+}
+
+- (void)testEventUploadBatchingStartsEachBatchClean {
+  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
+  self.syncState.eventBatchSize = 1;
+
+  NSSet* allowedClasses = [NSSet setWithObjects:[NSArray class], [SNTStoredEvent class], nil];
+
+  NSData* eventData = [self dataFromFixture:@"sync_eventupload_input_basic.plist"];
+
+  NSError* err;
+  NSArray* events = [NSKeyedUnarchiver unarchivedObjectOfClasses:allowedClasses
+                                                        fromData:eventData
+                                                           error:&err];
+  XCTAssertNil(err);
+
+  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
+
+  __block int requestCount = 0;
+  [self stubRequestBody:nil
+               response:nil
+                  error:nil
+          validateBlock:^BOOL(NSURLRequest* req) {
+            requestCount++;
+            NSDictionary* requestDict = [self dictFromRequest:req];
+            XCTAssertEqualObjects(requestDict[@"machine_id"], self.syncState.machineID);
+
+            NSUInteger eventCount = 0;
+            for (id value in requestDict.allValues) {
+              if ([value isKindOfClass:[NSArray class]]) {
+                eventCount += [value count];
+              }
+            }
+            XCTAssertEqual(eventCount, 1);
+
+            return YES;
+          }];
+
+  XCTAssertTrue([sut sync]);
+  XCTAssertGreaterThan(requestCount, 1);
 }
 
 #pragma mark - SNTSyncRuleDownload Tests
@@ -1886,117 +1214,6 @@
   XCTAssertEqual(self.syncState.rulesProcessed, 0);
 }
 
-- (void)testRuleDownloadSkipsInvalidDNSRule {
-  if (!self.syncState.isSyncV2) return;  // network flow rules are v2-only
-
-  SNTSyncRuleDownload* sut = [[SNTSyncRuleDownload alloc] initWithState:self.syncState];
-
-  NSDictionary* (^dnsRule)(NSString*, NSString*, NSString*, NSDictionary*) =
-      ^NSDictionary*(NSString* name, NSString* ruleId, NSString* action, NSDictionary* questions) {
-        return @{
-          @"add" : @{
-            @"name" : name,
-            @"rule_id" : ruleId,
-            @"action" : action,
-            @"direction" : @"NETWORK_FLOW_DIRECTION_ANY",
-            @"remotes" : @[ @{@"dns_questions" : questions} ],
-          }
-        };
-      };
-  // Page 1 has valid execution and DNS rules plus a bad connection rule.
-  NSDictionary* page1 = @{
-    @"rules" : @[ @{
-      @"identifier" : @"platform:com.example.first",
-      @"rule_type" : @"SIGNINGID",
-      @"policy" : @"ALLOWLIST"
-    } ],
-    @"network_flow_rules" : @[
-      dnsRule(@"dns-allow-corp", @"1", @"ACTION_ALLOW", @{@"suffixes" : @[ @"corp.example" ]}),
-      @{
-        @"add" : @{
-          @"name" : @"",
-          @"rule_id" : @"3",
-          @"action" : @"ACTION_DENY",
-          @"direction" : @"NETWORK_FLOW_DIRECTION_OUTGOING",
-          @"remotes" : @[ @{@"hostnames" : @{@"values" : @[ @"x.example" ]}} ],
-        }
-      },
-    ],
-    @"cursor" : @"page2",
-  };
-  // Page 2 has another execution rule, then an invalid DNS rule followed by a valid one.
-  NSDictionary* example = @{@"suffixes" : @[ @"example" ]};
-  NSDictionary* page2 = @{
-    @"rules" : @[ @{
-      @"identifier" : @"platform:com.example.second",
-      @"rule_type" : @"SIGNINGID",
-      @"policy" : @"BLOCKLIST"
-    } ],
-    @"network_flow_rules" : @[
-      dnsRule(@"", @"2", @"ACTION_SILENT_DENY", example),
-      dnsRule(@"dns-deny-example", @"4", @"ACTION_SILENT_DENY", example),
-    ],
-  };
-
-  [self stubRequestBody:[self dataFromDict:page1]
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            return [self dictFromRequest:req][@"cursor"] == nil;
-          }];
-  [self stubRequestBody:[self dataFromDict:page2]
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            return [[self dictFromRequest:req][@"cursor"] isEqual:@"page2"];
-          }];
-
-  __block int dbAdds = 0;
-  __block NSArray* addedExecutionRules;
-  __block NSArray* addedNetworkRules;
-  OCMStub([self.daemonConnRop
-              databaseRuleAddExecutionRules:OCMOCK_ANY
-                            fileAccessRules:OCMOCK_ANY
-                           networkFlowRules:OCMOCK_ANY
-                                    signals:OCMOCK_ANY
-                                ruleCleanup:SNTRuleCleanupNone
-                                     source:SNTRuleAddSourceSyncService
-                                      reply:([OCMArg invokeBlockWithArgs:OCMOCK_VALUE(YES),
-                                                                         [NSNull null], nil])])
-      .andDo(^(NSInvocation* inv) {
-        __unsafe_unretained NSArray* arg;
-        [inv getArgument:&arg atIndex:2];
-        addedExecutionRules = arg;
-        [inv getArgument:&arg atIndex:4];
-        addedNetworkRules = arg;
-        dbAdds++;
-      });
-  __block int syncRecords = 0;
-  OCMStub([self.daemonConnRop updateSyncSettings:[OCMArg any] reply:([OCMArg invokeBlock])])
-      .andDo(^(NSInvocation* inv) {
-        syncRecords++;
-      });
-
-  XCTAssertTrue([sut sync]);
-  XCTAssertEqual(dbAdds, 1);
-  XCTAssertEqual(syncRecords, 1);
-  XCTAssertEqualObjects(addedExecutionRules, (@[
-                          [[SNTRule alloc] initWithIdentifier:@"platform:com.example.first"
-                                                        state:SNTRuleStateAllow
-                                                         type:SNTRuleTypeSigningID],
-                          [[SNTRule alloc] initWithIdentifier:@"platform:com.example.second"
-                                                        state:SNTRuleStateBlock
-                                                         type:SNTRuleTypeSigningID]
-                        ]));
-  XCTAssertEqualObjects([addedNetworkRules valueForKey:@"ruleName"],
-                        (@[ @"dns-allow-corp", @"dns-deny-example" ]));
-  XCTAssertEqualObjects([addedNetworkRules valueForKey:@"ruleId"], (@[ @1, @4 ]));
-  XCTAssertEqual(self.syncState.rulesReceived, 2);
-  XCTAssertEqual(self.syncState.rulesProcessed, 2);
-  XCTAssertEqual(self.syncState.networkFlowRulesReceived, 4);
-  XCTAssertEqual(self.syncState.networkFlowRulesProcessed, 2);
-}
-
 - (void)testRuleDownloadCel {
   SNTSyncRuleDownload* sut = [[SNTSyncRuleDownload alloc] initWithState:self.syncState];
 
@@ -2019,12 +1236,10 @@
   OCMStub([self.daemonConnRop updateSyncSettings:[OCMArg any] reply:([OCMArg invokeBlock])]);
   [sut sync];
 
-  SNTRuleState state = self.syncState.isSyncV2 ? SNTRuleStateCELv2 : SNTRuleStateCEL;
-
   // Both rules should get sent to the daemon. It will reject the second one.
   NSArray* rules = @[
     [[SNTRule alloc] initWithIdentifier:@"AAAAAAAAAA"
-                                  state:state
+                                  state:SNTRuleStateCEL
                                    type:SNTRuleTypeTeamID
                               customMsg:nil
                               customURL:nil
@@ -2033,59 +1248,13 @@
                          seatbeltPolicy:nil
                                  ruleId:0],
     [[SNTRule alloc] initWithIdentifier:@"BBBBBBBBBB"
-                                  state:state
+                                  state:SNTRuleStateCEL
                                    type:SNTRuleTypeTeamID
                               customMsg:nil
                               customURL:nil
                   eventDetailButtonText:nil
                                 celExpr:@"this is an invalid expression"
                          seatbeltPolicy:nil
-                                 ruleId:0],
-  ];
-
-  OCMVerify([self.daemonConnRop databaseRuleAddExecutionRules:rules
-                                              fileAccessRules:OCMOCK_ANY
-                                             networkFlowRules:OCMOCK_ANY
-                                                      signals:OCMOCK_ANY
-                                                  ruleCleanup:SNTRuleCleanupNone
-                                                       source:SNTRuleAddSourceSyncService
-                                                        reply:OCMOCK_ANY]);
-}
-
-- (void)testRuleDownloadSeatbelt {
-  // SEATBELT is only defined in syncv2; v1 reserves the value and parsing it
-  // would either fail or drop the rule. Only exercise the v2 code path.
-  if (!self.syncState.isSyncV2) return;
-
-  SNTSyncRuleDownload* sut = [[SNTSyncRuleDownload alloc] initWithState:self.syncState];
-
-  NSData* respData = [self dataFromFixture:@"sync_ruledownload_with_seatbelt.json"];
-  [self stubRequestBody:respData response:nil error:nil validateBlock:nil];
-
-  OCMStub([self.daemonConnRop
-      databaseRuleAddExecutionRules:OCMOCK_ANY
-                    fileAccessRules:OCMOCK_ANY
-                   networkFlowRules:OCMOCK_ANY
-                            signals:OCMOCK_ANY
-                        ruleCleanup:SNTRuleCleanupNone
-                             source:SNTRuleAddSourceSyncService
-                              reply:([OCMArg invokeBlockWithArgs:OCMOCK_VALUE(YES), [NSNull null],
-                                                                 nil])]);
-  OCMStub([self.daemonConnRop postRuleSyncNotificationForApplication:[OCMArg any]
-                                                               reply:([OCMArg invokeBlock])]);
-  // Invoke the reply immediately; otherwise sync blocks on the 5s reply timeout.
-  OCMStub([self.daemonConnRop updateSyncSettings:[OCMArg any] reply:([OCMArg invokeBlock])]);
-  [sut sync];
-
-  NSArray* rules = @[
-    [[SNTRule alloc] initWithIdentifier:@"ABCDE12345:com.example.seatbeltapp"
-                                  state:SNTRuleStateSeatbelt
-                                   type:SNTRuleTypeSigningID
-                              customMsg:nil
-                              customURL:nil
-                  eventDetailButtonText:nil
-                                celExpr:nil
-                         seatbeltPolicy:@"(version 1)(deny default)"
                                  ruleId:0],
   ];
 
@@ -2110,10 +1279,6 @@
           validateBlock:^BOOL(NSURLRequest* req) {
             NSDictionary* requestDict = [self dictFromRequest:req];
             XCTAssertEqualObjects(requestDict[@"rulesHash"], @"the-hash");
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"fileAccessRulesHash"], @"the-faa-hash");
-              XCTAssertEqualObjects(requestDict[@"network_flow_rules_hash"], @"the-nf-hash");
-            }
             return YES;
           }];
 
@@ -2125,10 +1290,6 @@
   [self setupDefaultDaemonConnResponses];
   self.syncState.rulesReceived = 10;
   self.syncState.rulesProcessed = 9;
-  self.syncState.fileAccessRulesReceived = 4;
-  self.syncState.fileAccessRulesProcessed = 3;
-  self.syncState.networkFlowRulesReceived = 6;
-  self.syncState.networkFlowRulesProcessed = 5;
   SNTSyncPostflight* sut = [[SNTSyncPostflight alloc] initWithState:self.syncState];
 
   [self stubRequestBody:nil
@@ -2138,15 +1299,6 @@
             NSDictionary* requestDict = [self dictFromRequest:req];
             XCTAssertEqualObjects(requestDict[@"rules_received"], @10);
             XCTAssertEqualObjects(requestDict[@"rules_processed"], @9);
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(requestDict[@"file_access_rules_received"], @4);
-              XCTAssertEqualObjects(requestDict[@"file_access_rules_processed"], @3);
-              XCTAssertEqualObjects(requestDict[@"network_flow_rules_received"], @6);
-              XCTAssertEqualObjects(requestDict[@"network_flow_rules_processed"], @5);
-            } else {
-              XCTAssertNil(requestDict[@"network_flow_rules_received"]);
-              XCTAssertNil(requestDict[@"network_flow_rules_processed"]);
-            }
             return YES;
           }];
 
@@ -2248,33 +1400,6 @@
   [mockPreflight stopMocking];
 }
 
-- (void)testPreflightCreatesNATSWhenSyncV2 {
-  id mockPreflight = OCMClassMock([SNTSyncPreflight class]);
-  OCMStub([mockPreflight alloc]).andReturn(mockPreflight);
-  OCMStub([mockPreflight initWithState:OCMOCK_ANY]).andReturn(mockPreflight);
-  OCMStub([(SNTSyncPreflight*)mockPreflight sync]).andReturn(YES);
-
-  SNTSyncState* ss = [[SNTSyncState alloc] init];
-  ss.isSyncV2 = YES;
-  ss.fullSyncInterval = @(600);
-  ss.preflightOnly = YES;
-
-  SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
-
-  // pushNotifications should be nil before preflight
-  XCTAssertNil(sm.pushNotifications);
-
-  OCMStub([self.configMock enablePushNotifications]).andReturn(YES);
-
-  [sm preflightWithSyncState:ss];
-
-  // After a successful v2 preflight, NATS client should be created
-  XCTAssertNotNil(sm.pushNotifications);
-  XCTAssertTrue([sm.pushNotifications isKindOfClass:[SNTPushClientNATS class]]);
-
-  [mockPreflight stopMocking];
-}
-
 - (void)testPreflightDoesNotCreateNATSWhenSyncV1 {
   id mockPreflight = OCMClassMock([SNTSyncPreflight class]);
   OCMStub([mockPreflight alloc]).andReturn(mockPreflight);
@@ -2319,7 +1444,7 @@
   [mockPreflight stopMocking];
 }
 
-- (void)testPreflightTearsDownNATSWhenSyncV2Lost {
+- (void)testPreflightTearsDownPushClientWhenSyncV2Lost {
   id mockPreflight = OCMClassMock([SNTSyncPreflight class]);
   OCMStub([mockPreflight alloc]).andReturn(mockPreflight);
   OCMStub([mockPreflight initWithState:OCMOCK_ANY]).andReturn(mockPreflight);
@@ -2332,14 +1457,17 @@
 
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
 
-  // Simulate a previously created NATS client
-  sm.pushNotifications = [[SNTPushClientNATS alloc] initWithSyncDelegate:nil];
-  XCTAssertNotNil(sm.pushNotifications);
+  // Simulate a previously created sync v2 push client
+  id<SNTPushNotificationsClientDelegate> pushClient =
+      OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  OCMExpect([pushClient disconnectWithCompletion:nil]);
+  sm.pushNotifications = pushClient;
 
   [sm preflightWithSyncState:ss];
 
-  // sync v2 no longer active: NATS client should be torn down
+  // sync v2 no longer active: the client is disconnected and released
   XCTAssertNil(sm.pushNotifications);
+  OCMVerifyAll(pushClient);
 
   [mockPreflight stopMocking];
 }
@@ -2358,14 +1486,15 @@
   SNTSyncManager* sm = [[SNTSyncManager alloc] initWithDaemonConnection:nil];
 
   // Simulate an FCM client (legacy, created at startup)
-  id mockFCM = OCMProtocolMock(@protocol(SNTPushNotificationsClientDelegate));
+  id mockFCM = OCMClassMock([SNTPushClientFCM class]);
   sm.pushNotifications = mockFCM;
 
   [sm preflightWithSyncState:ss];
 
-  // FCM should NOT be torn down — isKindOfClass:SNTPushClientNATS check protects it
+  // FCM should NOT be torn down: only a client other than FCM is the sync v2 client
   XCTAssertNotNil(sm.pushNotifications);
 
+  [mockFCM stopMocking];
   [mockPreflight stopMocking];
 }
 
@@ -2445,65 +1574,6 @@
   [mockPreflight stopMocking];
 }
 
-- (void)testEventUploadRuleId {
-  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
-  self.syncState.eventBatchSize = 50;
-
-  SNTStoredExecutionEvent* execEvent = [[SNTStoredExecutionEvent alloc] init];
-  execEvent.fileSHA256 = @"aabbccdd";
-  execEvent.filePath = @"/usr/bin/test";
-  execEvent.decision = SNTEventStateBlockBinary;
-  execEvent.occurrenceDate = [NSDate dateWithTimeIntervalSince1970:1700000000];
-  execEvent.pid = @(1234);
-  execEvent.ppid = @(1);
-  execEvent.ruleId = 42;
-
-  SNTStoredFileAccessEvent* faaEvent = [[SNTStoredFileAccessEvent alloc] init];
-  faaEvent.ruleName = @"TestRule";
-  faaEvent.ruleVersion = @"v1";
-  faaEvent.accessedPath = @"/watched/path";
-  faaEvent.decision = FileAccessPolicyDecision::kDenied;
-  faaEvent.occurrenceDate = [NSDate dateWithTimeIntervalSince1970:1700000001];
-  faaEvent.ruleId = 99;
-  SNTStoredProcess* proc = [[SNTStoredProcess alloc] init];
-  proc.filePath = @"/bin/cat";
-  proc.pid = @(555);
-  faaEvent.process = proc;
-
-  NSArray* events = @[ execEvent, faaEvent ];
-  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            NSArray* execEvents = requestDict[kEvents];
-            XCTAssertEqual(execEvents.count, 1);
-            NSDictionary* event = execEvents[0];
-
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(event[@"ruleId"], @"42");
-            } else {
-              XCTAssertNil(event[@"ruleId"]);
-            }
-
-            NSArray* faaEvents = requestDict[@"file_access_events"];
-            XCTAssertEqual(faaEvents.count, 1);
-            NSDictionary* faaEvt = faaEvents[0];
-
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(faaEvt[@"ruleId"], @"99");
-            } else {
-              XCTAssertNil(faaEvt[@"ruleId"]);
-            }
-
-            return YES;
-          }];
-
-  XCTAssertTrue([sut sync]);
-}
-
 - (void)testEventUploadIdentityUnverified {
   SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
   self.syncState.eventBatchSize = 50;
@@ -2533,44 +1603,6 @@
             // replace it.
             XCTAssertEqualObjects(event[kDecision], @"BLOCK_BINARY");
             XCTAssertEqualObjects(event[@"identity_unverified"], @YES);
-
-            return YES;
-          }];
-
-  XCTAssertTrue([sut sync]);
-}
-
-- (void)testEventUploadAnnotations {
-  SNTSyncEventUpload* sut = [[SNTSyncEventUpload alloc] initWithState:self.syncState];
-  self.syncState.eventBatchSize = 50;
-
-  SNTStoredExecutionEvent* execEvent = [[SNTStoredExecutionEvent alloc] init];
-  execEvent.fileSHA256 = @"aabbccdd";
-  execEvent.filePath = @"/usr/bin/test";
-  execEvent.decision = SNTEventStateBlockBinary;
-  execEvent.occurrenceDate = [NSDate dateWithTimeIntervalSince1970:1700000000];
-  execEvent.pid = @(1234);
-  execEvent.ppid = @(1);
-  execEvent.annotations = @[ @"alpha", @"zeta" ];
-
-  NSArray* events = @[ execEvent ];
-  OCMStub([self.daemonConnRop databaseEventsPending:([OCMArg invokeBlockWithArgs:events, nil])]);
-
-  [self stubRequestBody:nil
-               response:nil
-                  error:nil
-          validateBlock:^BOOL(NSURLRequest* req) {
-            NSDictionary* requestDict = [self dictFromRequest:req];
-            NSArray* execEvents = requestDict[kEvents];
-            XCTAssertEqual(execEvents.count, 1);
-            NSDictionary* event = execEvents[0];
-
-            // Sync v1 reserves the field.
-            if (self.syncState.isSyncV2) {
-              XCTAssertEqualObjects(event[@"annotations"], (@[ @"alpha", @"zeta" ]));
-            } else {
-              XCTAssertNil(event[@"annotations"]);
-            }
 
             return YES;
           }];

@@ -14,6 +14,7 @@
 
 import SwiftUI
 
+import santa_common_MOLCodesignChecker
 import santa_common_MOLXPCConnection
 import santa_common_SNTCommonEnums
 import santa_common_SNTConfigurator
@@ -30,10 +31,13 @@ import santa_gui_SNTMessageView
 }
 
 struct SNTAboutWindowView: View {
-  let w: NSWindow?
+  // Weak: the window holds this view through its content, so a strong
+  // reference would keep every closed About window alive.
+  weak var w: NSWindow?
   let c = SNTConfigurator.configurator()
   let v = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
   let isLite = santa.SNTIsLiteInstall()
+  let signer = MOLCodesignChecker(binaryPath: Bundle.main.bundlePath)?.signerDescription
 
   @State private var isDragging = false
   @State private var menuItemEnabled: Bool = true
@@ -58,7 +62,19 @@ struct SNTAboutWindowView: View {
         ? NSLocalizedString("Version **%@** (Lite)", comment: "Version in About view for Lite edition")
         : NSLocalizedString("Version **%@**", comment: "Version in About view")
       let versionString = String.localizedStringWithFormat(format, v)
-      Text(.init(versionString)).padding(10.0)
+      VStack(spacing: 6.0) {
+        Text(.init(versionString))
+        if let signer {
+          Text(
+            String.localizedStringWithFormat(
+              NSLocalizedString("Signed by %@", comment: "Signer in About view"),
+              signer
+            )
+          )
+          .font(.system(size: 10.0, weight: .regular))
+          .foregroundColor(.secondary)
+        }
+      }.padding(10.0)
 
       HStack {
         if c.moreInfoURL?.absoluteString.isEmpty == false {
@@ -286,6 +302,8 @@ struct SyncButtonView: View {
         Text("Too many syncs are in progress. Please try again later.")
       case .failedXPCConnection:
         Text("Failed to connect to the sync service. Please try again later.")
+      case .syncV2Unsupported:
+        Text("This build of Santa can't sync with Workshop.")
       default:
         Text("An unknown error occurred. Please try again.")
       }

@@ -372,6 +372,16 @@ NSString* const kMOLCodesignCheckerErrorDomain = @"com.northpolesec.santa.molcod
   return self.signingInformation[(__bridge id)kSecCodeInfoIdentifier];
 }
 
+- (NSString*)signerDescription {
+  NSString* teamID = self.teamID;
+  NSString* org = self.leafCertificate.orgName;
+  if (teamID.length) {
+    return org.length ? [NSString stringWithFormat:@"%@ (%@)", org, teamID] : teamID;
+  }
+  if (self.signatureFlags & kSecCodeSignatureAdhoc) return @"ad hoc";
+  return org.length ? org : @"unknown";
+}
+
 - (BOOL)platformBinary {
   id p = self.signingInformation[(__bridge id)kSecCodeInfoPlatformIdentifier];
   if (![p isKindOfClass:[NSNumber class]] || [p intValue] == 0) return NO;

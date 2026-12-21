@@ -47,6 +47,7 @@ const static NSString* kBlockUnknown = @"BlockUnknown";
 const static NSString* kAllowCompilerBinary = @"AllowCompilerBinary";
 const static NSString* kAllowCompilerCDHash = @"AllowCompilerCDHash";
 const static NSString* kAllowCompilerSigningID = @"AllowCompilerSigningID";
+const static NSString* kAllowCompilerCELFallback = @"AllowCompilerCELFallback";
 const static NSString* kAllowTransitive = @"AllowTransitive";
 const static NSString* kUnknownEventState = @"Unknown";
 const static NSString* kBlockLongPath = @"BlockLongPath";

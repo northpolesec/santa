@@ -18,6 +18,7 @@
 #import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/SNTProcessAnnotator.h"
 #import "Source/common/SNTTemporaryAdminPolicy.h"
 #import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 
@@ -59,6 +60,7 @@
 @property NSArray<NSString*>* pushTokenChain;
 @property NSArray<NSString*>* telemetryFilterExpressions;
 @property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSArray<SNTProcessAnnotator*>* processAnnotators;
 @property NSNumber* fullSyncInterval;
 @property NSNumber* pushNotificationsFullSyncInterval;
 @property NSNumber* clearSyncStateBeforeApply;
@@ -108,6 +110,7 @@
   ENCODE(coder, pushTokenChain);
   ENCODE(coder, telemetryFilterExpressions);
   ENCODE(coder, celFallbackRules);
+  ENCODE(coder, processAnnotators);
   ENCODE(coder, fullSyncInterval);
   ENCODE(coder, pushNotificationsFullSyncInterval);
   ENCODE(coder, clearSyncStateBeforeApply);
@@ -153,6 +156,7 @@
     DECODE_ARRAY(decoder, pushTokenChain, NSString);
     DECODE_ARRAY(decoder, telemetryFilterExpressions, NSString);
     DECODE_ARRAY(decoder, celFallbackRules, SNTCELFallbackRule);
+    DECODE_ARRAY(decoder, processAnnotators, SNTProcessAnnotator);
     DECODE(decoder, fullSyncInterval, NSNumber);
     DECODE(decoder, pushNotificationsFullSyncInterval, NSNumber);
     DECODE(decoder, clearSyncStateBeforeApply, NSNumber);
@@ -373,6 +377,10 @@
   if (self.telemetryFilterExpressions) {
     block(self.telemetryFilterExpressions);
   }
+}
+
+- (void)processAnnotators:(void (^)(NSArray<SNTProcessAnnotator*>*))block {
+  if (self.processAnnotators) block(self.processAnnotators);
 }
 
 - (void)celFallbackRules:(void (^)(NSArray<SNTCELFallbackRule*>*))block {

@@ -280,6 +280,21 @@
   XCTAssertEqualObjects(sut.teamID, @"EQHXZ8M8AV");
 }
 
+- (void)testSignerDescription {
+  NSBundle* bundle = [NSBundle bundleForClass:[self class]];
+
+  MOLCodesignChecker* sut = [[MOLCodesignChecker alloc]
+      initWithBinaryPath:[bundle pathForResource:@"signed-with-teamid" ofType:@""]];
+  XCTAssertEqualObjects(sut.signerDescription, @"Google LLC (EQHXZ8M8AV)");
+
+  sut = [[MOLCodesignChecker alloc]
+      initWithBinaryPath:[bundle pathForResource:@"yikes-universal_adhoc" ofType:@""]];
+  XCTAssertEqualObjects(sut.signerDescription, @"ad hoc");
+
+  sut = [[MOLCodesignChecker alloc] initWithBinaryPath:@"/sbin/launchd"];
+  XCTAssertEqualObjects(sut.signerDescription, @"Apple Inc.");
+}
+
 - (void)testCDHash {
   NSError* error;
   NSBundle* bundle = [NSBundle bundleForClass:[self class]];

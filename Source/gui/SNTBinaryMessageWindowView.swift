@@ -103,7 +103,7 @@ func copyDetailsToClipboard(e: SNTStoredExecutionEvent?, customURL: String?) {
   // A nil event suppresses: missing data must not be the permissive case.
   let unverified = e?.contentAttributesUnverified ?? true
   var s =
-    "Santa blocked \((!unverified && e?.fileBundleName?.isEmpty == false) ? e!.fileBundleName! : "an application")"
+    "Santa blocked \(e?.verifiedBundleName ?? "an application")"
   if unverified {
     // The dialog says this; the pasted text has to say it too, or it reads as an ordinary block
     // in whatever approval ticket it is pasted into.
@@ -250,15 +250,13 @@ struct SNTBinaryMessageEventView: View {
   @State private var isShowingDetails = false
 
   var body: some View {
-    // Unverified: fall back to the path, which names the exec target regardless of content
-    // verification.
     let unverified = e?.contentAttributesUnverified ?? true
 
     HStack(spacing: 20.0) {
       VStack(alignment: .trailing, spacing: 10.0) {
-        if !unverified, let bundleName = e?.fileBundleName, !bundleName.isEmpty {
+        if e?.verifiedBundleName != nil {
           Text("Application").bold().font(Font.system(size: 12.0))
-        } else if let filePath = e?.filePath, !filePath.isEmpty {
+        } else if e?.applicationName?.isEmpty == false {
           Text("Filename").bold().font(Font.system(size: 12.0))
         }
 
@@ -278,10 +276,8 @@ struct SNTBinaryMessageEventView: View {
       Divider()
 
       VStack(alignment: .leading, spacing: 10.0) {
-        if !unverified, let bundleName = e?.fileBundleName, !bundleName.isEmpty {
-          TextWithLimit(bundleName)
-        } else if let filePath = e?.filePath, !filePath.isEmpty {
-          TextWithLimit((filePath as NSString).lastPathComponent)
+        if let name = e?.applicationName, !name.isEmpty {
+          TextWithLimit(name)
         }
 
         if !unverified {
@@ -374,8 +370,8 @@ struct SNTBinaryMessageWindowView: View {
         }
         .progressViewStyle(.linear)
         .frame(
-          width: bundleProgress.isFinished ? 0.0 : .infinity,
-          height: bundleProgress.isFinished ? 0.0 : .infinity
+          width: bundleProgress.isFinished ? 0.0 : nil,
+          height: bundleProgress.isFinished ? 0.0 : nil
         )
         .animation(.spring(duration: 0.4), value: bundleProgress.isFinished)
       }

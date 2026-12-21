@@ -17,6 +17,7 @@
 #import "Source/common/SNTCommonEnums.h"
 
 @class SNTCELFallbackRule;
+@class SNTProcessAnnotator;
 @class SNTExportConfiguration;
 @class SNTModeTransition;
 @class SNTSyncNetworkExtensionSettings;
@@ -64,6 +65,7 @@
 - (void)pushTokenChain:(void (^)(NSArray<NSString*>*))block;
 - (void)telemetryFilterExpressions:(void (^)(NSArray<NSString*>*))block;
 - (void)celFallbackRules:(void (^)(NSArray<SNTCELFallbackRule*>*))block;
+- (void)processAnnotators:(void (^)(NSArray<SNTProcessAnnotator*>*))block;
 - (void)fullSyncInterval:(void (^)(NSUInteger))block;
 - (void)pushNotificationsFullSyncInterval:(void (^)(NSUInteger))block;
 

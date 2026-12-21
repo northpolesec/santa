@@ -53,6 +53,16 @@ static const std::set<es_event_type_t> kAncestorPathEvents = {
     ES_EVENT_TYPE_AUTH_RENAME,
 };
 
+// Santa's bundle service is exempt from file access rules so that it can hash
+// protected bundles. Other processes, especially santactl, are explicitly *NOT*
+// exempt, to prevent them from becoming an oracle.
+static bool IsSantaBundleService(const es_process_t* proc) {
+  return (proc->codesigning_flags & (CS_SIGNED | CS_VALID)) == (CS_SIGNED | CS_VALID) &&
+         proc->team_id.data && strcmp(proc->team_id.data, "ZMCG7MLDV9") == 0 &&
+         proc->signing_id.data &&
+         strcmp(proc->signing_id.data, "com.northpolesec.santa.bundleservice") == 0;
+}
+
 namespace santa {
 
 // Pairs each target with the policy watching it. When the operation moves or
@@ -195,6 +205,14 @@ FAAPolicyProcessor::TargetPolicyPairList TargetPolicyPairs(
     return;
   }
 
+  // The exec probe misses a bundle service that was already running when this
+  // client subscribed, so it is muted on its first request.
+  if (esMsg->action_type == ES_ACTION_TYPE_AUTH && IsSantaBundleService(esMsg->process)) {
+    [self muteProcess:&esMsg->process->audit_token];
+    [self respondToMessage:esMsg withAuthResult:ES_AUTH_RESULT_ALLOW cacheable:false];
+    return;
+  }
+
   if (std::optional<FAAPolicyProcessor::ESResult> result =
           _faaPolicyProcessorProxy->ImmediateResponse(esMsg)) {
     [self respondToMessage:esMsg withAuthResult:result->auth_result cacheable:result->cacheable];
@@ -213,14 +231,8 @@ FAAPolicyProcessor::TargetPolicyPairList TargetPolicyPairs(
     return santa::ProbeInterest::kUninterested;
   }
 
-  // Mute Santa's Bundle Service so that it doesn't run afoul of file access protections and
-  // can function as expected. Note: Other processes, especially santactl, are explicitly *NOT*
-  // allowlisted to prevent it from becoming an oracle.
   const es_process_t* targetProc = esMsg->event.exec.target;
-  if ((targetProc->codesigning_flags & (CS_SIGNED | CS_VALID)) == (CS_SIGNED | CS_VALID) &&
-      targetProc->team_id.data && strcmp(targetProc->team_id.data, "ZMCG7MLDV9") == 0 &&
-      targetProc->signing_id.data &&
-      strcmp(targetProc->signing_id.data, "com.northpolesec.santa.bundleservice") == 0) {
+  if (IsSantaBundleService(targetProc)) {
     [self muteProcess:&targetProc->audit_token];
     return santa::ProbeInterest::kInterested;
   }

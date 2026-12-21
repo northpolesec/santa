@@ -20,8 +20,8 @@ typedef NS_ENUM(NSInteger, SNTNetworkFlowRuleState) {
   SNTNetworkFlowRuleStateRemove = 2,
 };
 
-/// Wire-format wrapper for a single NetworkFlowRule from the sync server.
-/// Carries the raw serialized NetworkFlowRule.Add proto bytes when state == Add.
+/// One network flow rule from the sync server.
+/// Carries the rule's serialized bytes when state == Add.
 /// Carries only ruleName when state == Remove.
 ///
 /// ruleName is the primary key. ruleId is the rule's version; it is carried on
@@ -33,7 +33,7 @@ typedef NS_ENUM(NSInteger, SNTNetworkFlowRuleState) {
 @property(readonly) int64_t ruleId;
 @property(readonly) SNTNetworkFlowRuleState state;
 
-/// Serialized NetworkFlowRule.Add proto bytes. Nil for Remove rules.
+/// The serialized rule. Nil for Remove rules.
 @property(readonly, copy) NSData* protoBlob;
 
 /// Construct an Add rule. Returns nil if ruleName is empty or protoBlob is nil.

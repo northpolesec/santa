@@ -79,6 +79,7 @@ swift_library(
     generates_header = 1,
     deps = [
         ":SNTMessageView",
+        "//Source/common:MOLCodesignChecker",
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTLiteDetector",
@@ -535,6 +536,19 @@ santa_unit_test(
 )
 
 santa_unit_test(
+    name = "SNTAboutWindowControllerTest",
+    srcs = [
+        "SNTAboutWindowControllerTest.mm",
+    ],
+    sdk_frameworks = [
+        "Cocoa",
+    ],
+    deps = [
+        ":SNTAboutWindowController",
+    ],
+)
+
+santa_unit_test(
     name = "SNTBinaryMessageWindowControllerTest",
     srcs = [
         "SNTBinaryMessageWindowControllerTest.mm",
@@ -565,6 +579,7 @@ santa_unit_test(
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:SNTStoredNetworkFlowEvent",
         "//Source/common:SNTTimedRuleKillDetails",
+        "//Source/common:SNTXPCBundleServiceInterface",
         "@OCMock",
     ],
 )
@@ -600,6 +615,7 @@ santa_unit_test(
 test_suite(
     name = "unit_tests",
     tests = [
+        ":SNTAboutWindowControllerTest",
         ":SNTAuthorizationHelperTest",
         ":SNTBinaryMessageWindowControllerTest",
         ":SNTFido2HelperTest",

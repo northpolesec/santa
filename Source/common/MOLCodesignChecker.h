@@ -90,6 +90,12 @@
 /** The developer provided signing ID for this binary. */
 @property(readonly) NSString* signingID;
 
+/**
+  Who signed this binary, for display: "Organization (TEAMID)" if it has a Team ID, "ad hoc" if it
+  is ad hoc signed, otherwise the leaf certificate's organization, e.g. "Apple Inc.".
+*/
+@property(readonly) NSString* signerDescription;
+
 /** Whether or not this binary is considered a platform binary (i.e. part of the OS) */
 @property(readonly) BOOL platformBinary;
 
