@@ -29,14 +29,41 @@
 #import "Source/common/SNTStoredExecutionEvent.h"
 #import "Source/common/SNTStoredNetworkFlowEvent.h"
 #import "Source/common/SNTTimedRuleKillDetails.h"
+#import "Source/common/SNTXPCBundleServiceInterface.h"
 
 @interface SNTNotificationManager (Testing)
 @property(readonly) NSMutableArray* pendingNotifications;
+@property SNTMessageWindowController* currentWindowController;
 - (void)updateSilenceDate:(NSDate*)date forHash:(NSString*)hash;
+- (NSXPCListener*)newBundleProgressListener;
 - (void)hashBundleBinariesForEvent:(SNTStoredEvent*)event
                     withController:(SNTBinaryMessageWindowController*)controller;
 - (void)queueMessage:(SNTMessageWindowController*)pendingMsg enableSilences:(BOOL)enableSilences;
 - (void)showQueuedWindow;
+@end
+
+@interface FakeBundleServiceConnection : NSObject
+@property(copy) void (^acceptedHandler)(void);
+@property(copy) void (^invalidationHandler)(void);
+@property(copy) SNTBundleHashBlock reply;
+@property BOOL invalidated;
+@end
+
+@implementation FakeBundleServiceConnection
+- (void)resume {
+  self.acceptedHandler();
+}
+- (void)invalidate {
+  self.invalidated = YES;
+}
+- (id)remoteObjectProxy {
+  return self;
+}
+- (void)hashBundleBinariesForEvent:(SNTStoredExecutionEvent*)event
+                          listener:(NSXPCListenerEndpoint*)listener
+                             reply:(SNTBundleHashBlock)reply {
+  self.reply = reply;
+}
 @end
 
 // Overrides only messageHash, to confirm the base queueDedupeHash defaults to it.
@@ -669,8 +696,16 @@ static SNTBinaryMessageWindowController* BlockController(BOOL holdAndAsk, void (
 - (void)testTimedRuleKillWindowClosesItselfAtTheDeadline {
   SNTTimedRuleKillMessageWindowController* controller =
       [[SNTTimedRuleKillMessageWindowController alloc]
-          initWithDetails:TimedRuleKillDetails(@"Calculator",
-                                               [NSDate dateWithTimeIntervalSinceNow:0.25])];
+          initWithDetails:TimedRuleKillDetails(@"Calculator", [NSDate distantFuture])];
+
+  // The factory runs after the expiry check, so queue delays cannot retire the window early.
+  [self.mockWindowControllerClass stopMocking];
+  self.mockWindowControllerClass = OCMClassMock([SNTMessageWindowController class]);
+  OCMStub([self.mockWindowControllerClass defaultWindow])
+      .andDo(^(NSInvocation* i) {
+        controller.details.deadline = [NSDate dateWithTimeIntervalSinceNow:0.25];
+      })
+      .andReturn([[OffScreenWindow alloc] init]);
 
   // The window was stood up and its delegate wired, which is what the deadline
   // timer closed. windowWillClose: runs while the window is still in the screen
@@ -709,6 +744,120 @@ static SNTBinaryMessageWindowController* BlockController(BOOL holdAndAsk, void (
                    onRetiring:noWindowAtAll];
 
   XCTAssertEqual(mgr.pendingNotifications.count, 0u);
+}
+
+// OCMock keeps the windows its stub returns, so watch the content, not the window.
+- (void)testClosedMessageWindowDropsItsContent {
+  __weak NSViewController* weakContent;
+  @autoreleasepool {
+    SNTTimedRuleKillMessageWindowController* controller =
+        [[SNTTimedRuleKillMessageWindowController alloc]
+            initWithDetails:TimedRuleKillDetails(@"Calculator",
+                                                 [NSDate dateWithTimeIntervalSinceNow:600])];
+    [controller showWindow:nil];
+    weakContent = controller.window.contentViewController;
+    XCTAssertNotNil(weakContent);
+    [controller.window close];
+    XCTAssertNotNil(controller.window.contentViewController);
+  }
+
+  [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary* b) {
+          return weakContent == nil;
+        }]
+            evaluatedWithObject:self
+                        handler:nil];
+  [self waitForExpectationsWithTimeout:5.0 handler:nil];
+}
+
+#pragma mark Bundle hashing
+
+// Returns the progress listener (a mock) after the main-queue hop that decides which dialog
+// holds it.
+- (id)hashBundleFor:(SNTBinaryMessageWindowController*)controller
+       whileCurrent:(SNTBinaryMessageWindowController*)current
+            service:(FakeBundleServiceConnection*)service {
+  id bundleServiceClass = OCMClassMock([SNTXPCBundleServiceInterface class]);
+  OCMStub([bundleServiceClass configuredConnection]).andReturn(service);
+  // A process-wide +anonymousListener stub can give another caller an already resumed listener.
+  NSXPCListener* realListener = [NSXPCListener anonymousListener];
+  id listener = OCMPartialMock(realListener);
+
+  SNTNotificationManager* mgr = [[SNTNotificationManager alloc] init];
+  id mgrMock = OCMPartialMock(mgr);
+  OCMStub([mgrMock newBundleProgressListener]).andReturn(realListener);
+  mgr.currentWindowController = current;
+  [mgr hashBundleBinariesForEvent:controller.event withController:controller];
+
+  XCTestExpectation* hopped = [self expectationWithDescription:@"main queue drained"];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [hopped fulfill];
+  });
+  [self waitForExpectationsWithTimeout:5.0 handler:nil];
+
+  [mgrMock stopMocking];
+  [bundleServiceClass stopMocking];
+  return listener;
+}
+
+- (void)testBundleListenerGoesToTheDialogItIsFor {
+  SNTBinaryMessageWindowController* controller = BlockController(NO, nil);
+  id listener = [self hashBundleFor:controller
+                       whileCurrent:controller
+                            service:[[FakeBundleServiceConnection alloc] init]];
+
+  XCTAssertNotNil(controller.bundleListener);
+  OCMVerify(never(), [listener invalidate]);
+}
+
+// Invalidating the listener is what cancels the hashing.
+- (void)testDismissedDialogCancelsItsBundleHashing {
+  for (NSNumber* anotherIsCurrent in @[ @NO, @YES ]) {
+    SNTBinaryMessageWindowController* dismissed = BlockController(NO, nil);
+    SNTBinaryMessageWindowController* current =
+        anotherIsCurrent.boolValue ? BlockController(NO, nil) : nil;
+    id listener = [self hashBundleFor:dismissed
+                         whileCurrent:current
+                              service:[[FakeBundleServiceConnection alloc] init]];
+
+    XCTAssertNil(dismissed.bundleListener);
+    XCTAssertNil(current.bundleListener);
+    OCMVerify([listener invalidate]);
+  }
+}
+
+// NSXPCConnection must be invalidated before it is freed, including when hashing fails or is
+// cancelled.
+- (void)testEveryBundleServiceReplyInvalidatesTheConnection {
+  SNTBinaryMessageWindowController* controller = BlockController(NO, nil);
+  FakeBundleServiceConnection* service = [[FakeBundleServiceConnection alloc] init];
+  [self hashBundleFor:controller whileCurrent:controller service:service];
+
+  XCTAssertNotNil(service.reply);
+  service.reply(nil, nil, nil);
+  XCTAssertTrue(service.invalidated);
+  XCTAssertNil(service.invalidationHandler);
+}
+
+// Drops the reply as XPC does when the service dies, so only the handler can keep the connection
+// alive.
+- (void)testBundleServiceCrashEndsTheSearch {
+  SNTBinaryMessageWindowController* controller = BlockController(NO, nil);
+  __weak FakeBundleServiceConnection* service;
+  @autoreleasepool {
+    FakeBundleServiceConnection* hashing = [[FakeBundleServiceConnection alloc] init];
+    [self hashBundleFor:controller whileCurrent:controller service:hashing];
+    hashing.reply = nil;
+    service = hashing;
+  }
+  XCTAssertNotNil(service, @"nothing would be left to report the dead service");
+
+  id controllerMock = OCMPartialMock(controller);
+  @autoreleasepool {
+    service.invalidationHandler();
+  }
+  OCMVerify([controllerMock updateBlockNotification:controller.event withBundleHash:nil]);
+  XCTAssertNil(service, @"the handler must let go of the connection once it has run");
+  [controllerMock stopMocking];
 }
 
 @end

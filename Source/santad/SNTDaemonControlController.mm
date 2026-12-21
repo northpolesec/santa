@@ -25,6 +25,7 @@
 #import <Security/Security.h>
 #include <sys/qos.h>
 
+#include <chrono>
 #include <memory>
 
 #import "Source/common/AccountLookup.h"
@@ -59,6 +60,7 @@
 #import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #include "Source/santad/AdminGroupMembership.h"
 #include "Source/santad/AdminUserState.h"
+#include "Source/santad/CommandExecutor.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/KillingMachine.h"
@@ -66,10 +68,8 @@
 #import "Source/santad/SNTNetworkExtensionQueue.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #import "Source/santad/SNTSyncdQueue.h"
-#include "Source/santad/SleighLauncher.h"
 #include "Source/santad/TemporaryAdminMode.h"
 #include "Source/santad/TemporaryMonitorMode.h"
-#include "commands/v1.pb.h"
 #import "src/santanetd/SNDNetworkFlowDecision.h"
 #import "src/santanetd/SNDProcessFlows.h"
 
@@ -94,6 +94,7 @@ double watchdogRAMPeak = 0;
 @property dispatch_queue_t netFlowQ;
 @property dispatch_queue_t binaryUploadQ;
 @property dispatch_queue_t packageInventoryQ;
+@property dispatch_queue_t fileDeleteQ;
 
 ///
 ///  Called when caches should be flushed (rules changed, explicit flush command, etc.).
@@ -170,7 +171,7 @@ static NSString* StaticDecisionForRule(SNTRule* rule, BOOL enableTransitiveRules
   std::shared_ptr<santa::TemporaryAdminMode> _temporaryAdminMode;
   std::unique_ptr<santa::AdminUserState> _adminUserState;
   std::shared_ptr<santa::SandboxExpectations> _sandboxExpectations;
-  std::shared_ptr<santa::SNTBinaryUploadController> _binaryUploadController;
+  std::shared_ptr<santa::CommandExecutor> _commandExecutor;
 }
 
 - (instancetype)initWithNotificationQueue:(SNTNotificationQueue*)notQueue
@@ -185,12 +186,11 @@ static NSString* StaticDecisionForRule(SNTRule* rule, BOOL enableTransitiveRules
                           cacheCountBlock:(NSArray<NSNumber*>* (^)(void))cacheCountBlock
                           checkCacheBlock:(SNTAction (^)(SantaVnode))checkCacheBlock
                        metricsExportBlock:(void (^)(void (^reply)(BOOL)))metricsExportBlock
-                   binaryUploadController:
-                       (std::shared_ptr<santa::SNTBinaryUploadController>)binaryUploadController {
+                          commandExecutor:(std::shared_ptr<santa::CommandExecutor>)commandExecutor {
   self = [super init];
   if (self) {
     _logger = logger;
-    _binaryUploadController = std::move(binaryUploadController);
+    _commandExecutor = std::move(commandExecutor);
     _watchItems = std::move(watchItems);
     _sandboxExpectations = std::move(sandboxExpectations);
     _notQueue = notQueue;
@@ -224,6 +224,12 @@ static NSString* StaticDecisionForRule(SNTRule* rule, BOOL enableTransitiveRules
         "com.northpolesec.santa.packageinventory.xpc", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
 
+    // One file delete at a time on this host. Sleigh only serializes deletes
+    // within one process.
+    _fileDeleteQ = dispatch_queue_create_with_target(
+        "com.northpolesec.santa.filedelete.xpc", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+
     _temporaryMonitorMode = santa::TemporaryMonitorMode::Create(
         [SNTConfigurator configurator], _notQueue,
         ^(SNTStoredTemporaryMonitorModeAuditEvent* auditEvent) {
@@ -252,99 +258,38 @@ static NSString* StaticDecisionForRule(SNTRule* rule, BOOL enableTransitiveRules
 
 - (void)uploadBinary:(NSData*)serializedRequest reply:(void (^)(NSData*))reply {
   dispatch_async(_binaryUploadQ, ^{
-    ::santa::commands::v1::BinaryUploadResponse response;
-    ::santa::commands::v1::BinaryUploadRequest request;
-    if (self->_binaryUploadController &&
-        request.ParseFromArray(serializedRequest.bytes, (int)serializedRequest.length)) {
-      response = self->_binaryUploadController->Handle(request);
-    } else {
-      response.set_disposition(
-          ::santa::commands::v1::BinaryUploadResponse::DISPOSITION_INTERNAL_ERROR);
-      response.set_message("failed to parse BinaryUploadRequest");
-    }
-    std::string serialized;
-    if (!response.SerializeToString(&serialized)) {
-      // Nothing left to reply with: the reply *is* the serialized response. The
-      // caller treats a nil reply as an internal error.
-      LOGE(@"Binary upload: failed to serialize BinaryUploadResponse");
-      reply(nil);
-      return;
-    }
-    reply([NSData dataWithBytes:serialized.data() length:serialized.size()]);
+    reply(self->_commandExecutor ? self->_commandExecutor->UploadBinary(serializedRequest) : nil);
   });
 }
 
-// Runs a Sleigh package-inventory scan (santa.commands.v1.PackageInventoryRequest)
-// and uploads results to the request's presigned POST. Blocks (on the dedicated
-// inventory queue) until the forked Sleigh finishes; the caller in
-// santasyncservice waits on the reply. reply carries a serialized
-// PackageInventoryResponse.
 - (void)runPackageInventory:(NSData*)serializedRequest reply:(void (^)(NSData*))reply {
   dispatch_async(_packageInventoryQ, ^{
-    ::santa::commands::v1::PackageInventoryResponse response;
-    ::santa::commands::v1::PackageInventoryRequest request;
-    if (request.ParseFromArray(serializedRequest.bytes, (int)serializedRequest.length)) {
-      std::map<std::string, std::string> form_values;
-      for (const auto& [key, value] : request.signed_post().form_values()) {
-        form_values[key] = value;
-      }
-
-      auto launcher =
-          santa::SleighLauncher::Create(std::string(santa::SleighLauncher::kDefaultSleighPath));
-      absl::Status status = launcher->LaunchPackageInventoryScan(
-          request.scan(), request.signed_post().url(), form_values);
-      if (!status.ok()) {
-        LOGE(@"Package inventory scan failed: %s", std::string(status.message()).c_str());
-        response.set_error(::santa::commands::v1::PackageInventoryResponse::ERROR_INTERNAL);
-      }
-    } else {
-      LOGE(@"Package inventory: failed to parse PackageInventoryRequest");
-      response.set_error(::santa::commands::v1::PackageInventoryResponse::ERROR_INTERNAL);
-    }
-    std::string serialized;
-    if (!response.SerializeToString(&serialized)) {
-      // Nothing left to reply with: the reply *is* the serialized response. The
-      // caller treats a nil reply as an internal error.
-      LOGE(@"Package inventory: failed to serialize PackageInventoryResponse");
-      reply(nil);
-      return;
-    }
-    reply([NSData dataWithBytes:serialized.data() length:serialized.size()]);
+    reply(self->_commandExecutor ? self->_commandExecutor->RunPackageInventory(serializedRequest)
+                                 : nil);
   });
 }
 
-// Runs a Sleigh AI account inventory scan
-// (santa.commands.v1.AIAccountInventoryRequest) on the inventory queue, like
-// runPackageInventory:. reply carries a serialized AIAccountInventoryResponse.
 - (void)runAIAccountInventory:(NSData*)serializedRequest reply:(void (^)(NSData*))reply {
   dispatch_async(_packageInventoryQ, ^{
-    ::santa::commands::v1::AIAccountInventoryResponse response;
-    ::santa::commands::v1::AIAccountInventoryRequest request;
-    if (request.ParseFromArray(serializedRequest.bytes, (int)serializedRequest.length)) {
-      std::map<std::string, std::string> form_values;
-      for (const auto& [key, value] : request.signed_post().form_values()) {
-        form_values[key] = value;
-      }
+    reply(self->_commandExecutor ? self->_commandExecutor->RunAIAccountInventory(serializedRequest)
+                                 : nil);
+  });
+}
 
-      auto launcher =
-          santa::SleighLauncher::Create(std::string(santa::SleighLauncher::kDefaultSleighPath));
-      absl::Status status = launcher->LaunchAIAccountInventoryScan(
-          request.scan(), request.signed_post().url(), form_values);
-      if (!status.ok()) {
-        LOGE(@"AI account inventory scan failed: %s", std::string(status.message()).c_str());
-        response.set_error(::santa::commands::v1::AIAccountInventoryResponse::ERROR_INTERNAL);
-      }
-    } else {
-      LOGE(@"AI account inventory: failed to parse AIAccountInventoryRequest");
-      response.set_error(::santa::commands::v1::AIAccountInventoryResponse::ERROR_INTERNAL);
-    }
-    std::string serialized;
-    if (!response.SerializeToString(&serialized)) {
-      LOGE(@"AI account inventory: failed to serialize AIAccountInventoryResponse");
-      reply(nil);
-      return;
-    }
-    reply([NSData dataWithBytes:serialized.data() length:serialized.size()]);
+- (void)runAISessionScan:(NSData*)serializedRequest reply:(void (^)(NSData*))reply {
+  dispatch_async(_packageInventoryQ, ^{
+    reply(self->_commandExecutor ? self->_commandExecutor->RunAISessionScan(serializedRequest)
+                                 : nil);
+  });
+}
+
+- (void)deleteFiles:(NSData*)serializedRequest reply:(void (^)(NSData*))reply {
+  // Taken before queueing, so time spent waiting behind another delete counts.
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now() + santa::kFileDeleteDeadline;
+  dispatch_async(_fileDeleteQ, ^{
+    reply(self->_commandExecutor ? self->_commandExecutor->DeleteFiles(serializedRequest, deadline)
+                                 : nil);
   });
 }
 
@@ -875,6 +820,10 @@ static NSString* StaticDecisionForRule(SNTRule* rule, BOOL enableTransitiveRules
 
     [result telemetryFilterExpressions:^(NSArray<NSString*>* val) {
       [configurator setSyncServerTelemetryFilterExpressions:val];
+    }];
+
+    [result processAnnotators:^(NSArray<SNTProcessAnnotator*>* val) {
+      [configurator setSyncServerProcessAnnotators:val];
     }];
 
     [result celFallbackRules:^(NSArray<SNTCELFallbackRule*>* val) {

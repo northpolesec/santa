@@ -1,0 +1,7 @@
+module(
+    name = "santa_internal",
+    version = "1.0.0",
+)
+
+bazel_dep(name = "rules_cc", version = "0.2.22")
+bazel_dep(name = "santa", version = "1.0.0")

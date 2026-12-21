@@ -22,8 +22,14 @@
 #import "Source/common/SNTConfigState.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTRuleIdentifiers.h"
-#include "Source/common/cel/Activation.h"
 #include "Source/santad/EntitlementsFilter.h"
+
+// CEL headers have warnings and our config turns them into errors.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wshorten-64-to-32"
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#include "eval/public/base_activation.h"
+#pragma clang diagnostic pop
 
 @class MOLCodesignChecker;
 @class SNTCachedDecision;
@@ -32,7 +38,8 @@
 
 // Block type that returns a santa::cel::Activation object for the given Message
 // and MOLCodesignChecker object. The block defines a bool parameter that determines
-// whether to create a v1 or v2 activation object.
+// whether to create a v1 or v2 activation object. It returns nullptr for useV2 in
+// a build without CEL v2.
 using ActivationCallbackBlock =
     std::unique_ptr<::google::api::expr::runtime::BaseActivation> (^)(bool useV2);
 

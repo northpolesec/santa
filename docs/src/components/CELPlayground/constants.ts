@@ -4,6 +4,12 @@ import { CELVariable } from "./autocompletion";
 
 export const VARIABLES: CELVariable[] = [
   { name: "envs", type: "map", dynamic: true, documentation: "Environment variables" },
+  {
+    name: "env_values",
+    type: "map",
+    dynamic: true,
+    documentation: "Every value of each environment variable, in order. Requires Santa 2026.11+.",
+  },
   { name: "args", type: "list", dynamic: true, documentation: "Command line arguments" },
   { name: "euid", type: "int", dynamic: true, documentation: "Effective user ID" },
   { name: "cwd", type: "string", dynamic: true, documentation: "Current working directory" },

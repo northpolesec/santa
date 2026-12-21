@@ -38,6 +38,22 @@
   XCTAssertEqualObjects(sut.countryName, @"US");
 }
 
+- (void)testMalformedInputDoesNotCrash {
+  // SEQUENCE { SET {} }
+  const uint8_t emptySet[] = {0x30, 0x02, 0x31, 0x00};
+  XCTAssertNil([[MOLDERDecoder alloc] initWithData:[NSData dataWithBytes:emptySet
+                                                                  length:sizeof(emptySet)]]);
+
+  // SEQUENCE { SET { CN=x }, SET {} }
+  const uint8_t validThenEmpty[] = {0x30, 0x0e, 0x31, 0x0a, 0x30, 0x08, 0x06, 0x03,
+                                    0x55, 0x04, 0x03, 0x0c, 0x01, 0x78, 0x31, 0x00};
+  MOLDERDecoder* mixed = [[MOLDERDecoder alloc]
+      initWithData:[NSData dataWithBytes:validThenEmpty length:sizeof(validThenEmpty)]];
+  XCTAssertEqualObjects(mixed.commonName, @"x");
+
+  XCTAssertNil([[MOLDERDecoder alloc] initWithData:[NSData data]]);
+}
+
 - (void)testOIDDecoding {
   unsigned char oidBytes1[] = {0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x15, 0x14};
   NSString* oidStr = [MOLDERDecoder decodeOIDWithBytes:oidBytes1 length:sizeof(oidBytes1)];

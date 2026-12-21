@@ -118,6 +118,9 @@
 /* No comment provided by engineer. */
 "Failed to connect to the sync service. Please try again later." = "Verbindung zum Synchronisierungsdienst fehlgeschlagen. Bitte versuchen Sie es später erneut.";
 
+/* No comment provided by engineer. */
+"This build of Santa can't sync with Workshop." = "Dieser Santa-Build kann nicht mit Workshop synchronisiert werden.";
+
 /* Error shown when user tries to enter TMM and an unknown error occurred. */
 "Failed to enter temporary monitor mode: an unknown error occurred" = "Wechsel in den temporären Monitor-Modus fehlgeschlagen: Ein unbekannter Fehler ist aufgetreten";
 
@@ -237,6 +240,9 @@
 
 /* No comment provided by engineer. */
 "Signed" = "Signiert";
+
+/* Signer in About view */
+"Signed by %@" = "Signiert von %@";
 
 /* Block reason for Signing ID rule match */
 "Signing ID rule" = "Signing-ID-Regel";

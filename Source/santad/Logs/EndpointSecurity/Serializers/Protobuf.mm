@@ -362,7 +362,8 @@ static inline void EncodeCertificateInfo(::pbv1::CertificateInfo* pb_cert_info, 
 ::pbv1::Execution::Decision GetDecisionEnum(SNTEventState event_state) {
   if (event_state & SNTEventStateAllowCompilerBinary ||
       event_state & SNTEventStateAllowCompilerCDHash ||
-      event_state & SNTEventStateAllowCompilerSigningID) {
+      event_state & SNTEventStateAllowCompilerSigningID ||
+      event_state & SNTEventStateAllowCompilerCELFallback) {
     return ::pbv1::Execution::DECISION_ALLOW_COMPILER;
   } else if (event_state & SNTEventStateAllow) {
     return ::pbv1::Execution::DECISION_ALLOW;
@@ -389,6 +390,7 @@ static inline void EncodeCertificateInfo(::pbv1::CertificateInfo* pb_cert_info, 
     case SNTEventStateAllowCDHash: return ::pbv1::Execution::REASON_CDHASH;
     case SNTEventStateAllowCompilerCDHash: return ::pbv1::Execution::REASON_CDHASH;
     case SNTEventStateAllowCELFallback: return ::pbv1::Execution::REASON_CEL_FALLBACK;
+    case SNTEventStateAllowCompilerCELFallback: return ::pbv1::Execution::REASON_CEL_FALLBACK;
     case SNTEventStateAllowPlatform: return ::pbv1::Execution::REASON_PLATFORM;
     case SNTEventStateAllowUnknown: return ::pbv1::Execution::REASON_UNKNOWN;
     case SNTEventStateBlockBinary: return ::pbv1::Execution::REASON_BINARY;

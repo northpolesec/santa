@@ -257,4 +257,22 @@ constexpr CELAnnotator::Entry kForkAndExec = {.fork = true, .exec = true};
   XCTAssertFalse(self.tree->ExportAnnotations(tool->pid_).has_value());
 }
 
+- (void)testLiteralRequestKeepsSessionNameQueryable {
+  // A literal request for a name that a {session} expansion stored must
+  // rewrite the annotation. If Entry::operator== ignored the flag,
+  // AddCELAnnotation would short-circuit and the index would skip the name.
+  const CELAnnotator::Entry sessionEntry = {.fork = true, .exec = true, .session = true};
+  auto proc = self.initProc;
+  AddCELAnnotation(*self.tree, proc->pid_, "mark", sessionEntry);
+  XCTAssertFalse(self.tree->AnnotationExists("mark"));
+
+  AddCELAnnotation(*self.tree, proc->pid_, "mark", kForkAndExec);
+  XCTAssertTrue(self.tree->AnnotationExists("mark"));
+
+  // A later {session} expansion to the same name keeps the literal.
+  AddCELAnnotation(*self.tree, proc->pid_, "mark", sessionEntry);
+  XCTAssertTrue(self.tree->AnnotationExists("mark"),
+                @"a session expansion must not hide a literal annotation");
+}
+
 @end

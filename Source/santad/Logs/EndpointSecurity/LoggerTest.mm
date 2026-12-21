@@ -44,7 +44,7 @@
 #include "Source/santad/Logs/EndpointSecurity/Writers/Spool.h"
 #include "Source/santad/Logs/EndpointSecurity/Writers/Syslog.h"
 #include "Source/santad/Logs/EndpointSecurity/Writers/Writer.h"
-#include "Source/santad/SleighLauncher.h"
+#include "Source/santad/TelemetryExporter.h"
 
 using santa::BasicString;
 using santa::Empty;
@@ -132,12 +132,10 @@ class MockWriter : public santa::Writer {
               (override));
 };
 
-class MockSleighLauncher : public santa::SleighLauncher {
+class MockTelemetryExporter : public santa::TelemetryExporter {
  public:
-  MockSleighLauncher() : santa::SleighLauncher("/fake/sleigh") {}
-
-  MOCK_METHOD(absl::Status, LaunchTelemetryExport,
-              (const std::vector<std::string>& input_files, uint32_t timeout_seconds), (override));
+  MOCK_METHOD(absl::Status, Export,
+              (const std::vector<std::string>& files, uint32_t timeout_seconds), (override));
 };
 
 @interface LoggerTest : XCTestCase
@@ -468,25 +466,25 @@ class MockSleighLauncher : public santa::SleighLauncher {
   XCTAssertEqual(map.at("qaz"), true);
 }
 
-- (void)setExportExpectationSuccess:(BOOL)success mock:(MockSleighLauncher*)mock {
+- (void)setExportExpectationSuccess:(BOOL)success mock:(MockTelemetryExporter*)mock {
   absl::Status result = success ? absl::OkStatus() : absl::InternalError("mock failure");
-  EXPECT_CALL(*mock, LaunchTelemetryExport).WillOnce(Return(result));
+  EXPECT_CALL(*mock, Export).WillOnce(Return(result));
 }
 
 - (void)testExportSuccessWithSupportedTypeAndUnknownFile {
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
-  [self setExportExpectationSuccess:YES mock:mockSleighPtr];
+  [self setExportExpectationSuccess:YES mock:mockExporterPtr];
 
   // Only f2 and f3 will be exported (total 25 bytes)
   NSString* f1 = [self createTestFile:@"f1" contentSize:5];
   NSString* f2 = [self createTestFile:@"f2" contentSize:10 type:ExportLogType::kZstdStream];
   NSString* f3 = [self createTestFile:@"f3" contentSize:15 type:ExportLogType::kZstdStream];
 
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 10,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               10, nullptr, mockWriter);
 
   EXPECT_CALL(*mockWriter, NextFileToExport)
       .WillOnce(Return(f1.UTF8String))
@@ -503,22 +501,22 @@ class MockSleighLauncher : public santa::SleighLauncher {
   l.ExportTelemetrySerialized();
 
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
 }
 
 - (void)testExportFail {
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
   NSString* f1 = [self createTestFile:@"f1" contentSize:5 type:ExportLogType::kZstdStream];
   NSString* f2 = [self createTestFile:@"f2" contentSize:10 type:ExportLogType::kZstdStream];
   NSString* f3 = [self createTestFile:@"f3" contentSize:15 type:ExportLogType::kZstdStream];
 
-  [self setExportExpectationSuccess:NO mock:mockSleighPtr];
+  [self setExportExpectationSuccess:NO mock:mockExporterPtr];
 
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 10,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               10, nullptr, mockWriter);
 
   EXPECT_CALL(*mockWriter, NextFileToExport)
       .WillOnce(Return(f1.UTF8String))
@@ -534,13 +532,13 @@ class MockSleighLauncher : public santa::SleighLauncher {
   l.ExportTelemetrySerialized();
 
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
 }
 
 - (void)testExportMaxOpenedFiles {
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
   // Only f1, f2, and f3 will be exported in the first batch (total 30 bytes).
   // File f4 will not be visited because of the limit being reached, but will
@@ -551,13 +549,13 @@ class MockSleighLauncher : public santa::SleighLauncher {
   NSString* f4 = [self createTestFile:@"f4" contentSize:40 type:ExportLogType::kZstdStream];
 
   absl::Status successResult = absl::OkStatus();
-  EXPECT_CALL(*mockSleighPtr, LaunchTelemetryExport)
+  EXPECT_CALL(*mockExporterPtr, Export)
       .WillOnce(Return(successResult))
       .WillOnce(Return(successResult));
 
   // Limit to 3 files per batch
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 3,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               3, nullptr, mockWriter);
 
   EXPECT_CALL(*mockWriter, NextFileToExport)
       .WillOnce(Return(f1.UTF8String))
@@ -575,21 +573,20 @@ class MockSleighLauncher : public santa::SleighLauncher {
 
   l.ExportTelemetrySerialized();
 
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
 }
 
 - (void)testExportFilesExportedCalledWhenEmpty {
   // This test ensures that FilesExported is called even when there are no files to export.
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
-  // No LaunchTelemetryExport call expected since there are no files
-  EXPECT_CALL(*mockSleighPtr, LaunchTelemetryExport(testing::_, testing::_)).Times(0);
+  EXPECT_CALL(*mockExporterPtr, Export(testing::_, testing::_)).Times(0);
 
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 3,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               3, nullptr, mockWriter);
 
   EXPECT_CALL(*mockWriter, NextFileToExport).WillOnce(Return(std::nullopt));
 
@@ -597,14 +594,14 @@ class MockSleighLauncher : public santa::SleighLauncher {
 
   l.ExportTelemetrySerialized();
 
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
 }
 
 - (void)testExportMaxBatchSize {
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
   // Files f1 and f2 will be exported in the first batch.
   // File f3 will go alone in the second batch.
@@ -619,13 +616,13 @@ class MockSleighLauncher : public santa::SleighLauncher {
   NSString* f5 = [self createTestFile:@"f5" contentSize:oneMB type:ExportLogType::kZstdStream];
 
   absl::Status successResult = absl::OkStatus();
-  EXPECT_CALL(*mockSleighPtr, LaunchTelemetryExport)
+  EXPECT_CALL(*mockExporterPtr, Export)
       .WillOnce(Return(successResult))
       .WillOnce(Return(successResult))
       .WillOnce(Return(successResult));
 
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 10,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               10, nullptr, mockWriter);
 
   EXPECT_CALL(*mockWriter, NextFileToExport)
       .WillOnce(Return(f1.UTF8String))
@@ -647,25 +644,25 @@ class MockSleighLauncher : public santa::SleighLauncher {
 
   l.ExportTelemetrySerialized();
 
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
 }
 
 - (void)testExportNoMoreBatchesAfterFailedExport {
   auto mockWriter = std::make_shared<MockWriter>();
-  auto mockSleigh = std::make_unique<MockSleighLauncher>();
-  MockSleighLauncher* mockSleighPtr = mockSleigh.get();
+  auto mockExporter = std::make_unique<MockTelemetryExporter>();
+  MockTelemetryExporter* mockExporterPtr = mockExporter.get();
 
   // Only f1 and f2 will be sent in the first batch due to file limitations.
   NSString* f1 = [self createTestFile:@"f1" contentSize:5 type:ExportLogType::kZstdStream];
   NSString* f2 = [self createTestFile:@"f2" contentSize:10 type:ExportLogType::kZstdStream];
 
   // Simulate failed export
-  [self setExportExpectationSuccess:NO mock:mockSleighPtr];
+  [self setExportExpectationSuccess:NO mock:mockExporterPtr];
 
   // Limit to 2 files per batch
-  LoggerPeer l(std::move(mockSleigh), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1, 2,
-               nullptr, mockWriter);
+  LoggerPeer l(std::move(mockExporter), self.exportConfigBlock, TelemetryEvent::kEverything, 5, 1,
+               2, nullptr, mockWriter);
 
   // Note: std::nullopt is never returned as the export loops don't continue
   EXPECT_CALL(*mockWriter, NextFileToExport)
@@ -678,7 +675,7 @@ class MockSleighLauncher : public santa::SleighLauncher {
 
   l.ExportTelemetrySerialized();
 
-  XCTBubbleMockVerifyAndClearExpectations(mockSleighPtr);
+  XCTBubbleMockVerifyAndClearExpectations(mockExporterPtr);
   XCTBubbleMockVerifyAndClearExpectations(mockWriter.get());
 }
 

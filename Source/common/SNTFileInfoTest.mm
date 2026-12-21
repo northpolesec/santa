@@ -44,6 +44,25 @@ static es_file_t MakeESFile(NSString* path, const struct stat* sb) {
   return file;
 }
 
+@interface SNTFileInfo (Testing)
+- (NSData*)safeSubdataWithRange:(NSRange)range;
+- (NSDictionary*)embeddedPlist;
+@end
+
+///  Records the number of reads and the largest read SNTFileInfo makes from its file.
+@interface SNTFileInfoReadRecorder : SNTFileInfo
+@property NSUInteger readCount;
+@property NSUInteger largestRead;
+@end
+
+@implementation SNTFileInfoReadRecorder
+- (NSData*)safeSubdataWithRange:(NSRange)range {
+  self.readCount++;
+  self.largestRead = MAX(self.largestRead, range.length);
+  return [super safeSubdataWithRange:range];
+}
+@end
+
 @interface SNTFileInfoTest : XCTestCase
 @property NSString* scratchDirPath;
 @end
@@ -325,6 +344,30 @@ static es_file_t MakeESFile(NSString* path, const struct stat* sb) {
   SNTFileInfo* sut = [[SNTFileInfo alloc] initWithPath:path];
   XCTAssertNotNil(sut);
   XCTAssertFalse(sut.isMachO);
+}
+
+- (void)testFatSliceIsIdentifiedFromItsHeaderAlone {
+  const uint32_t kSliceOffset = 0x1000;
+  const uint32_t kSliceSize = 0x80000000;  // 2 GiB
+  NSString* path = [self writeFatFixtureWithRecordOffset:kSliceOffset
+                                              recordSize:kSliceSize
+                                             sliceOffset:kSliceOffset];
+
+  // The declared slice runs past the end of the file, so it is not a slice.
+  SNTFileInfoReadRecorder* sut = [[SNTFileInfoReadRecorder alloc] initWithPath:path];
+  XCTAssertFalse(sut.isMachO, @"a slice that runs past the end of the file must be rejected");
+
+  // Extend the file sparsely so the declared slice fits.
+  NSFileHandle* handle = [NSFileHandle fileHandleForWritingAtPath:path];
+  XCTAssertNotNil(handle);
+  [handle truncateFileAtOffset:(uint64_t)kSliceOffset + kSliceSize];
+  [handle closeFile];
+
+  sut = [[SNTFileInfoReadRecorder alloc] initWithPath:path];
+  XCTAssertEqualObjects(sut.architectures, @[ @"x86_64" ]);
+  XCTAssertTrue(sut.isExecutable);
+  XCTAssertLessThanOrEqual(sut.largestRead, 4096u,
+                           @"identifying a slice must read its header, not the whole slice");
 }
 
 - (void)testFatArchCountTooLargeIsRejectedWithoutHugeRead {
@@ -885,6 +928,123 @@ static es_file_t MakeESFile(NSString* path, const struct stat* sb) {
   [fm removeItemAtPath:dir error:NULL];
 }
 
+///  Writes a 64-bit executable whose load commands are two 8-byte filler commands and a
+///  __TEXT segment that declares |nsects| sections. It writes |sections| copies of one
+///  __info_plist section, each pointing at |root| serialized at file offset 4096. The header
+///  declares |ncmds| and |sizeofcmds|. The file is extended to |fileSize| without writing, so a
+///  large size stays sparse.
+- (NSString*)writeEmbeddedPlistFixtureWithCommands:(uint32_t)ncmds
+                                        sizeofcmds:(uint32_t)sizeofcmds
+                                            nsects:(uint32_t)nsects
+                                          sections:(uint32_t)sections
+                                              root:(id)root
+                                          fileSize:(uint64_t)fileSize {
+  NSData* plist = [NSPropertyListSerialization dataWithPropertyList:root
+                                                             format:NSPropertyListXMLFormat_v1_0
+                                                            options:0
+                                                              error:NULL];
+  XCTAssertNotNil(plist);
+
+  struct mach_header_64 mh = {
+      .magic = MH_MAGIC_64,
+      .cputype = CPU_TYPE_ARM64,
+      .cpusubtype = CPU_SUBTYPE_ARM64_ALL,
+      .filetype = MH_EXECUTE,
+      .ncmds = ncmds,
+      .sizeofcmds = sizeofcmds,
+  };
+  struct load_command filler = {.cmd = LC_SOURCE_VERSION, .cmdsize = sizeof(filler)};
+  struct segment_command_64 text = {
+      .cmd = LC_SEGMENT_64,
+      .cmdsize =
+          (uint32_t)(sizeof(struct segment_command_64) + sections * sizeof(struct section_64)),
+      .segname = "__TEXT",
+      .nsects = nsects,
+  };
+  struct section_64 info = {
+      .sectname = "__info_plist",
+      .segname = "__TEXT",
+      .size = plist.length,
+      .offset = 4096,
+  };
+
+  NSMutableData* contents = [NSMutableData dataWithBytes:&mh length:sizeof(mh)];
+  [contents appendBytes:&filler length:sizeof(filler)];
+  [contents appendBytes:&filler length:sizeof(filler)];
+  [contents appendBytes:&text length:sizeof(text)];
+  for (uint32_t i = 0; i < sections; ++i) {
+    [contents appendBytes:&info length:sizeof(info)];
+  }
+  contents.length = info.offset;
+  [contents appendData:plist];
+
+  NSString* path = [[self scratchDir] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  XCTAssertTrue([[NSFileManager defaultManager] createFileAtPath:path
+                                                        contents:contents
+                                                      attributes:nil]);
+  NSFileHandle* handle = [NSFileHandle fileHandleForWritingAtPath:path];
+  XCTAssertNotNil(handle);
+  [handle truncateFileAtOffset:fileSize];
+  [handle closeFile];
+  return path;
+}
+
+- (void)testEmbeddedPlistScanStaysInsideLoadCommandRegion {
+  const uint32_t kCommandsSize = 2 * sizeof(struct load_command) +
+                                 sizeof(struct segment_command_64) + sizeof(struct section_64);
+  const uint32_t kMaxRegion = 1024 * 1024;
+  const uint64_t kSmallFile = 8192;
+  const uint64_t kLargeFile = 2 * kMaxRegion + kSmallFile;
+  const uint32_t kManySections = 32;
+  const uint32_t kManySectionsSize =
+      kCommandsSize + (kManySections - 1) * sizeof(struct section_64);
+  NSDictionary* dict = @{@"CFBundleIdentifier" : @"com.northpolesec.santa.Embedded"};
+  NSArray* array = @[ @"com.northpolesec.santa.Embedded" ];
+
+  struct {
+    NSString* name;
+    uint32_t ncmds;
+    uint32_t sizeofcmds;
+    uint32_t nsects;
+    uint32_t sections;
+    id root;
+    uint64_t fileSize;
+    BOOL found;
+  } cases[] = {
+      {@"valid", 3, kCommandsSize, 1, 1, dict, kSmallFile, YES},
+      {@"region at the size limit", 3, kMaxRegion, 1, 1, dict, kLargeFile, YES},
+      {@"region over the size limit", 3, kMaxRegion + 8, 1, 1, dict, kLargeFile, NO},
+      {@"command count past the region", UINT32_MAX, 2 * sizeof(struct load_command), 1, 1, dict,
+       kSmallFile, NO},
+      {@"command size past the region", 3, kCommandsSize - 1, 1, 1, dict, kSmallFile, NO},
+      {@"section count past the segment", 3, kCommandsSize, UINT32_MAX, 1, dict, kSmallFile, NO},
+      {@"many plist sections with an array root", 3, kManySectionsSize, kManySections,
+       kManySections, array, kSmallFile, NO},
+  };
+
+  for (const auto& c : cases) {
+    NSString* path = [self writeEmbeddedPlistFixtureWithCommands:c.ncmds
+                                                      sizeofcmds:c.sizeofcmds
+                                                          nsects:c.nsects
+                                                        sections:c.sections
+                                                            root:c.root
+                                                        fileSize:c.fileSize];
+    SNTFileInfoReadRecorder* sut = [[SNTFileInfoReadRecorder alloc] initWithPath:path];
+    XCTAssertTrue(sut.isExecutable, @"%@", c.name);
+
+    sut.readCount = 0;
+    NSDictionary* plist = [sut embeddedPlist];
+    if (c.found) {
+      XCTAssertEqualObjects(plist[@"CFBundleIdentifier"], @"com.northpolesec.santa.Embedded", @"%@",
+                            c.name);
+    } else {
+      XCTAssertNil(plist, @"%@", c.name);
+    }
+    // One read of the load-command region, then one read of the plist.
+    XCTAssertLessThanOrEqual(sut.readCount, 2u, @"%@: reads of the load commands", c.name);
+  }
+}
+
 - (void)testBundleCategoryIgnoresEmbeddedInfoPlist {
   NSString* bundlePath = [[self scratchDir] stringByAppendingPathComponent:@"Category.app"];
   NSString* plistPath = [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
@@ -1107,10 +1267,10 @@ static es_file_t MakeESFile(NSString* path, const struct stat* sb) {
 
 // devfs synthesizes st_dev for an fdesc node, so a stat taken from a /dev/fd/N
 // path disagrees with the file it opens on that field alone and the comparison
-// cannot succeed. Callers that hold the descriptor supply its stat instead;
-// SNTCommandSandbox is the one in tree. Both halves are asserted here so that if
-// devfs ever reports the real device, the first assertion identifies the cause
-// rather than the second silently going vacuous.
+// cannot succeed. Callers that hold the descriptor supply its stat instead.
+// Both halves are asserted here so that if devfs ever reports the real device,
+// the first assertion identifies the cause rather than the second silently
+// going vacuous.
 - (void)testFileDescriptorPathNeedsTheDescriptorsOwnStat {
   NSString* path = [self writeScratchFileNamed:@"fdpath" bytes:2048];
   int fd = open(path.UTF8String, O_RDONLY | O_CLOEXEC);

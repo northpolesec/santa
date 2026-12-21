@@ -17,9 +17,9 @@
 #import "Source/common/SNTStoredEvent.h"
 #import "Source/common/SNTStoredProcess.h"
 
-/// Outcome of a network flow policy decision. Values are aligned to the v2 proto
-/// NetworkFlowDecision so santasyncservice maps by a plain cast. The 4-way engine
-/// decision collapses here: both deny variants map to Block (the silent bit, set
+/// Outcome of a network flow policy decision. Values are pinned: stored events
+/// archive them, and sync converts them by number. The 4-way engine decision
+/// collapses here: both deny variants map to Block (the silent bit, set
 /// separately, distinguishes them for dialog routing).
 typedef NS_ENUM(int32_t, SNTNetworkFlowDecision) {
   SNTNetworkFlowDecisionUnspecified = 0,
@@ -28,7 +28,8 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowDecision) {
   SNTNetworkFlowDecisionAudit = 3,
 };
 
-/// Flow direction. Values aligned to the v2 proto NetworkFlowDirection.
+/// Flow direction. Values are pinned: stored events archive them, and sync
+/// converts them by number.
 typedef NS_ENUM(int32_t, SNTNetworkFlowDirection) {
   SNTNetworkFlowDirectionUnspecified = 0,
   SNTNetworkFlowDirectionAny = 1,
@@ -36,8 +37,7 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowDirection) {
   SNTNetworkFlowDirectionIncoming = 3,
 };
 
-/// Socket address family. Values aligned to the v2 proto NetworkFlowSocketFamily
-/// (which match Darwin AF_INET / AF_INET6).
+/// Socket address family. Values are Darwin's AF_INET and AF_INET6.
 typedef NS_ENUM(int32_t, SNTNetworkFlowSocketFamily) {
   SNTNetworkFlowSocketFamilyUnspecified = 0,
   SNTNetworkFlowSocketFamilyINET = 2,
@@ -45,7 +45,8 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowSocketFamily) {
 };
 
 /// How the matching rule's remote matcher matched the flow, most to least
-/// specific. Values aligned to the v2 proto NetworkFlowTier.
+/// specific. Values are pinned: stored events archive them, and sync converts
+/// them by number.
 typedef NS_ENUM(int32_t, SNTNetworkFlowTier) {
   SNTNetworkFlowTierUnspecified = 0,
   SNTNetworkFlowTierExactIP = 1,
@@ -55,7 +56,7 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowTier) {
   SNTNetworkFlowTierAnyRemote = 5,
 };
 
-/// A per-flow policy decision event, mirroring the v2 proto NetworkFlowEvent.
+/// A per-flow policy decision event.
 @interface SNTStoredNetworkFlowEvent : SNTStoredEvent <NSSecureCoding>
 
 // Flow.
@@ -88,7 +89,7 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowTier) {
 @property(nullable) NSString* eventDedupeKey;  // backs uniqueID (upload backoff)
 @property(nullable) NSString* uiDedupeKey;     // drives the dialog de-dup
 
-// santad-local, NOT mapped to the proto: drives the loud-deny dialog only.
+// santad-local, NOT uploaded: drives the loud-deny dialog only.
 @property BOOL silent;
 
 // Block-feedback text from the winning rule (custom_msg / custom_url /
@@ -97,7 +98,7 @@ typedef NS_ENUM(int32_t, SNTNetworkFlowTier) {
 @property(nullable) NSString* customURL;
 @property(nullable) NSString* eventDetailButtonText;
 
-// santad-local, NOT mapped to the proto: originating process's controlling TTY (from the
+// santad-local, NOT uploaded: originating process's controlling TTY (from the
 // exec-time snapshot on the wire), used to write the loud-deny block message to that terminal.
 @property(nullable) NSString* ttyPath;
 

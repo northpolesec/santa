@@ -45,6 +45,9 @@ ${Object.entries(data)
       case "number":
         return `${k}      <integer>${value}</integer>`;
       case "object":
+        if (!Array.isArray(value)) {
+          throw new Error(`Unsupported value for ${key}`);
+        }
         return `${k}      <array>\n${value.map((v) => `        <string>${v}</string>`).join("\n")}\n      </array>`;
     }
   })

@@ -40,7 +40,7 @@ Santa supports several different rule types and follows a strict evaluation
 order when determining which rule to enforce for a given execution. The
 following diagram shows Santa's rule precedence:
 
-<div class="text--center">
+<div className="text--center">
 
 ```mermaid
 flowchart TD
@@ -332,9 +332,9 @@ would normally be possible. A rule with this policy must also include a valid
 decision.
 
 The input to the expression will be an
-[santa.cel.v1.ExecutionContext](https://github.com/northpolesec/protos/blob/2a1ccb8059dccea5b4b9f9a2be77a9810cb0184d/cel/v1.proto#L42)
+[santa.cel.v1.ExecutionContext](https://github.com/northpolesec/protos/blob/8ec64542b3d9584674beff0f57de62b17dd24876/cel/v1.proto#L57)
 and the return value must either be a
-[santa.cel.v1.ReturnValue](https://github.com/northpolesec/protos/blob/2a1ccb8059dccea5b4b9f9a2be77a9810cb0184d/cel/v1.proto#L20)
+[santa.cel.v1.ReturnValue](https://github.com/northpolesec/protos/blob/8ec64542b3d9584674beff0f57de62b17dd24876/cel/v1.proto#L21)
 or a bool. If the return value is a bool, true will be treated as a
 `ReturnValue.ALLOWLIST` and false will be treated as `ReturnValue.BLOCKLIST`.
 
@@ -360,6 +360,7 @@ The following additional fields are available in the execution context:
 | `path` | `string` | File path of the executable |
 | `args` | `list<string>` | Command-line arguments passed to the binary |
 | `envs` | `map<string, string>` | Environment variables available to the process |
+| `env_values` | `map<string, list<string>>` | Every value of each environment variable, in order. See [Variables set more than once](#env-values). Requires Santa 2026.11+ |
 | `euid` | `int` | Effective user ID (0 for root, etc.) |
 | `cwd` | `string` | Current working directory of the process |
 | `ancestors` | `list<Ancestor>` | Ancestor processes, ordered from the immediate parent at index `0` up to `launchd` at the end of the list. Only populated for [Workshop](https://northpole.security/) customers. Requires Santa 2026.2+ |
@@ -378,12 +379,12 @@ Each entry in `ancestors` has the following fields:
 
 Fields accessed from `target.*` are **cacheable** — their result is cached so
 subsequent executions are faster. All other fields (`path`, `args`, `envs`,
-`euid`, `cwd`, `ancestors`) are **not cacheable** and may impact performance
+`env_values`, `euid`, `cwd`, `ancestors`) are **not cacheable** and may impact performance
 if used in rules for frequently-executed binaries. Expressions that call
 `today()`, `now()` or `policy_for_range()` are also **not cacheable**, since
 their result depends on when the execution happens, as are expressions that
-call `add_annotation()` or `has_annotation()`, since they act on a specific
-process.
+call `add_annotation()`, `has_annotation()` or `annotation_exists()`. These
+functions use process state or the set of live processes.
 
 :::
 
@@ -400,8 +401,21 @@ following helper functions are available. They require [Workshop](https://northp
 | `weekdays()` | `list<int>` | The constant `[1, 2, 3, 4, 5]`, Monday through Friday, in the `0` (Sunday) through `6` (Saturday) numbering used by `policy_for_range()` and `getDayOfWeek()`. Requires Workshop and Santa 2026.8+ |
 | `policy_for_range(...)` | policy | Returns one policy while a time window is open and another while it is closed. Four forms: a weekly `HH:MM` window on the host's clock, the same window in a named time zone, a fixed span between two timestamps, or a duration counted from the execution. Never cacheable. See [Time Based Rules](/features/time-based-rules). Requires Workshop and Santa 2026.8+ |
 | `kill_on_expiry(policy)` | policy | Wraps the in-range policy of `policy_for_range()` so the processes the rule allowed are quit when the window closes. Accepts only policies that let a process start. See [Time Based Rules](/features/time-based-rules#kill-on-expiry). Requires Workshop and Santa 2026.8+ |
-| `add_annotation(names, propagation, policy)` | policy | Annotates the executing process with `names` (a string or a list of strings) and returns `policy` unchanged. `propagation` is how far the annotation follows the process's descendants: `NONE`, `FORK_ONLY`, `EXEC_ONLY` or `FORK_AND_EXEC`. The form without `propagation` uses `FORK_AND_EXEC`. Every `{session}` in a name is replaced with an ID for this execution of the process, so each run of a tool gets its own annotation. The ID is the process's PID and PID version, so `claude-code-{session}` becomes e.g. `claude-code-4521-18734`. Must produce the rule's result. Never cacheable. Requires Workshop and Santa 2026.9+ |
-| `has_annotation(name)` | `bool` | Whether the executing process carries the annotation `name`. Names match exactly and `{session}` is not expanded, so if a rule needs `has_annotation()`, attach both the unsuffixed and suffixed versions of the annotation, e.g. `add_annotation(['claude-code-{session}', 'claude-code'], ALLOWLIST)`. Never cacheable. Requires Workshop and Santa 2026.9+ |
+| `add_annotation(names, propagation, policy)` | policy | When Santa allows execution, annotates the executing process with `names` (a string or a list of strings) and returns `policy` unchanged. `propagation` is how far the annotation follows the process's descendants: `NONE`, `FORK_ONLY`, `EXEC_ONLY` or `FORK_AND_EXEC`. The form without `propagation` uses `FORK_AND_EXEC`. Every `{session}` in a name is replaced with an ID for this execution of the process, so each run of a tool gets its own annotation. The ID is the process's PID and PID version, so `claude-code-{session}` becomes e.g. `claude-code-4521-18734`. Must produce the rule's result. Never cacheable. Requires Workshop and Santa 2026.9+ |
+| `has_annotation(name)` | `bool` | Whether the executing process carries the annotation `name`. Names that the same evaluation adds do not count. Names match exactly and `{session}` is not expanded, so if a rule needs `has_annotation()`, attach both the unsuffixed and suffixed versions of the annotation, e.g. `add_annotation(['claude-code-{session}', 'claude-code'], ALLOWLIST)`. Never cacheable. Requires Workshop and Santa 2026.9+ |
+| `annotation_exists(name)` | `bool` | Whether any running process carries the annotation `name`. A process gets the annotation only when Santa allows the execution that adds it, so a blocked execution never counts. The executing process counts if it inherited the name. The result becomes false when the last process that carries the name exits. Names match exactly. Names with `{session}` do not count, so add a plain name next to each session name. Never cacheable. Requires Workshop |
+
+Annotations apply only when Santa allows the execution or the user approves a held execution.
+A stored event includes only annotations present in the process tree when Santa saves the event.
+A held event does not include names requested by that execution, even if the user later approves it.
+
+A fallback rule runs when no earlier rule decides. It can return `UNSPECIFIED` to continue to the next fallback.
+For example, `add_annotation('tool', UNSPECIFIED)` requests an annotation without a decision.
+Santa keeps these requests across successful fallback evaluations and applies them only if the final decision allows execution.
+If no fallback decides, the client mode default keeps the requests, including the default allow in Monitor mode.
+Santa also keeps the requests for platform-binary and path scope decisions.
+A final allow applies them, whatever selected that decision. A final block applies none of these requests.
+`has_annotation()` reads the process tree. It does not see requests from the current evaluation or earlier fallbacks in the same batch.
 
 Some examples of valid CEL expressions:
 
@@ -427,6 +441,12 @@ policy_for_range(weekdays(), '09:00', '17:00', ALLOWLIST, BLOCKLIST)
 // If Claude Code runs as PID 4521 with PID version 18734, it and everything it
 // starts get both claude-code-4521-18734 and claude-code.
 add_annotation(['claude-code-{session}', 'claude-code'], ALLOWLIST)
+
+// Allow new helper executions while a process carries the plain tool annotation.
+// This does not stop a running helper after the last carrier exits.
+// Children inherit FORK_AND_EXEC names, so a child that keeps running also
+// keeps this result true. For a gate, add a separate name with EXEC_ONLY.
+annotation_exists('claude-code') ? ALLOWLIST : BLOCKLIST
 
 // Only allow Chrome from this team, block other apps.
 // Useful when attached to a TEAMID rule to allow a specific app.
@@ -454,6 +474,37 @@ target.is_platform_binary && path.startsWith('/usr/bin/')
 // Block executions whose immediate parent is Terminal. Requires Santa 2026.2+
 // ancestors[0] is the immediate parent; the last entry is launchd.
 size(ancestors) > 0 && ancestors[0].path.endsWith('/Terminal') ? BLOCKLIST : ALLOWLIST
+```
+
+##### Variables set more than once <AddedBadge added={"2026.11"} /> {#env-values}
+
+The process that starts a program can pass the same environment variable name
+more than once. Programs disagree on which copy they use: most read the first,
+bash and `/bin/sh` read the last, and dyld can read every copy.
+
+`envs` holds one value for each name. `env_values` holds every value of each
+name, in order, so use it when a rule must hold for every copy. An entry with
+no `=` adds no value, so a name given only that way maps to an empty list.
+
+Reading a name that is not set is an error, so start a rule with `has(...)`.
+On an error, Santa logs the failure and skips the rule, or blocks the execution
+if [`FailClosed`](/configuration/keys#FailClosed) is set.
+
+```clike
+// Block if any copy of NODE_OPTIONS turns on the inspector. A second value is
+// itself a reason to block.
+has(env_values.NODE_OPTIONS) && (size(env_values.NODE_OPTIONS) > 1 || env_values.NODE_OPTIONS.exists(v, v.contains('--inspect'))) ? BLOCKLIST : ALLOWLIST
+
+// Allow only if X is set once, to 'safe'. This returns BLOCKLIST if X is not
+// set, is set more than once, or is given only without '='.
+has(env_values.X) && env_values.X == ['safe'] ? ALLOWLIST : BLOCKLIST
+
+// Allow if every copy of X is 'safe', for when more than one copy is fine.
+// all() is true on an empty list, so the size() check is needed.
+has(env_values.X) && size(env_values.X) > 0 && env_values.X.all(v, v == 'safe') ? ALLOWLIST : BLOCKLIST
+
+// Block if any name has more than one value.
+env_values.exists(k, size(env_values[k]) > 1) ? BLOCKLIST : ALLOWLIST
 ```
 
 ### Rule Dictionary Format

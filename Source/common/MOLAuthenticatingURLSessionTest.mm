@@ -57,6 +57,23 @@
 
   NSArray* want = @[ c3, c1 ];
   XCTAssertEqualObjects(got, want, @"");
+
+  // A server CA name with none of CN, C, O or OU leaves every filter nil.
+  got = [s filterAndSortArray:@[ c1, c2, c3 ]
+                   commonName:nil
+             issuerCommonName:nil
+            issuerCountryName:nil
+                issuerOrgName:nil
+                issuerOrgUnit:nil];
+  XCTAssertNil(got);
+
+  got = [s filterAndSortArray:@[ c1, c2, c3 ]
+                   commonName:nil
+             issuerCommonName:@"Internet Widgits Client Cert"
+            issuerCountryName:nil
+                issuerOrgName:nil
+                issuerOrgUnit:nil];
+  XCTAssertEqualObjects(got, @[ c2 ]);
 }
 
 - (void)testPrivateKeyUsableClassification {

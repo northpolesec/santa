@@ -10,16 +10,6 @@ objc_library(
     hdrs = ["SNDFilterConfigurationHelper.h"],
 )
 
-# Stub network flow rule validator (always accepts).
-objc_library(
-    name = "NetworkFlowRuleValidator",
-    srcs = ["NetworkFlowRuleValidator.mm"],
-    hdrs = ["NetworkFlowRuleValidator.h"],
-    deps = [
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-    ],
-)
-
 objc_library(
     name = "SNDFlowInfo",
     srcs = ["SNDFlowInfo.mm"],

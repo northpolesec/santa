@@ -4,6 +4,22 @@ sidebar_position: 1
 
 # Contributing
 
+## Open an issue first
+
+Please open an [issue](https://github.com/northpolesec/santa/issues) before you
+open a pull request, and wait for us to reply before you start work. Small
+fixes, such as a typo or an obvious one-line bug, can go straight to a pull
+request.
+
+If you want to add a feature, you must talk to us in an issue first. It may
+already be on our roadmap, or it may be something we only offer commercially.
+We may close pull requests for features that weren't discussed in an issue
+first.
+
+Security issues are the exception: report them privately as described in the
+[security policy](https://github.com/northpolesec/santa/security/policy), not in
+a public issue or pull request.
+
 ## Before you contribute
 
 Before we can use your code, you must sign the [North Pole Security Individual
@@ -15,12 +31,6 @@ need to be sure of various other things—for instance that you’ll tell us if 
 know that your code infringes on other people’s patents. You don’t have to sign
 the CLA until after you’ve submitted your code for review and a member has
 approved it, but you must do it before we can put your code into our codebase.
-
-Before you start working on a larger contribution, you should get in touch with
-us first through the [issue
-tracker](https://github.com/northpolesec/santa/issues) with your idea so that we
-can help out and possibly guide you. Co-ordinating large changes ahead of time
-can avoid frustration later on.
 
 ## Code Reviews
 
@@ -43,6 +53,4 @@ Santa's codebase is generally written to adhere to Google's
 [Objective-C](https://google.github.io/styleguide/objcguide.html) style guides.
 To avoid wasting time discussing the finer points of code style, we use
 clang-format to enforce cohesive styling. You can run `./Testing/fix.sh` in your
-workspace to automatically format your code before submitting your PR. A GitHub
-action workflow will present an error if your code does not match the expected
-style.
+workspace to automatically format your code before submitting your PR.

@@ -151,7 +151,7 @@ static const std::vector<std::string> kBlockedArgs = {"clang", "--link"};
   self.mockEventDatabase = OCMClassMock([SNTEventTable class]);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeBinary;
   rule.celExpr = kCompilerCELExpr;
 
@@ -352,7 +352,7 @@ static const std::vector<std::string> kBlockedArgs = {"clang", "--link"};
                 cacheCountBlock:nil
                 checkCacheBlock:nil
              metricsExportBlock:nil
-         binaryUploadController:nullptr];
+                commandExecutor:nullptr];
 
   void (^addRules)(NSArray<SNTRule*>*, SNTRuleCleanup) =
       ^(NSArray<SNTRule*>* rules, SNTRuleCleanup cleanup) {
@@ -394,7 +394,6 @@ static const std::vector<std::string> kBlockedArgs = {"clang", "--link"};
       {SNTRuleTypeBinary, SNTRuleStateAllowCompiler, SNTRuleTypeCDHash, false},
       {SNTRuleTypeBinary, SNTRuleStateAllowCompiler, SNTRuleTypeBinary, false},
       {SNTRuleTypeBinary, SNTRuleStateCEL, SNTRuleTypeBinary, false},
-      {SNTRuleTypeBinary, SNTRuleStateCELv2, SNTRuleTypeBinary, false},
       {SNTRuleTypeSigningID, SNTRuleStateAllowCompiler, SNTRuleTypeBinary, true},
   };
   NSDictionary<NSNumber*, NSString*>* identifiers = @{
@@ -408,10 +407,7 @@ static const std::vector<std::string> kBlockedArgs = {"clang", "--link"};
   pid_t pid = 100;
   for (const auto& testCase : cases) {
     [compilerPids removeAllObjects];
-    NSString* expression =
-        (testCase.compilerState == SNTRuleStateCEL || testCase.compilerState == SNTRuleStateCELv2)
-            ? @"ALLOWLIST_COMPILER"
-            : nil;
+    NSString* expression = testCase.compilerState == SNTRuleStateCEL ? @"ALLOWLIST_COMPILER" : nil;
     SNTRule* compilerRule =
         [[SNTRule alloc] initWithIdentifier:identifiers[@(testCase.compilerType)]
                                       state:testCase.compilerState

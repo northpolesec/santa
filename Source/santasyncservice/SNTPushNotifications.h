@@ -46,4 +46,11 @@
 /// and you want to reconnect without waiting for the normal retry backoff.
 - (void)forceReconnect;
 
+/// Disconnects the client. Call this before releasing the last reference to the
+/// client: releasing it alone can leave its connection running.
+- (void)disconnectWithCompletion:(void (^)(void))completion;
+
+/// The address of the push server the client is configured for.
+@property(atomic, readonly, copy) NSString* pushServer;
+
 @end

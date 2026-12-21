@@ -33,6 +33,9 @@ args:
   - "--flag"
 envs:
   HOME: "/Users/user"
+env_values:
+  HOME:
+    - "/Users/user"
 euid: 501
 cwd: "/Users/user"
 path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -176,6 +179,7 @@ function buildEnvironment(): Environment {
   env.registerVariable("target", "map");
   env.registerVariable("args", "list");
   env.registerVariable("envs", "map");
+  env.registerVariable("env_values", "map<string, list<string>>");
   env.registerVariable("euid", "int");
   env.registerVariable("cwd", "string");
   env.registerVariable("path", "string");
@@ -343,6 +347,17 @@ function prepareContext(parsed: Record<string, any>): Record<string, any> {
 
   if (typeof ctx.euid === "number") {
     ctx.euid = BigInt(ctx.euid);
+  }
+
+  // Santa's env_values holds only strings. YAML reads an unquoted 8080 as a
+  // number, so convert each element.
+  if (ctx.env_values && typeof ctx.env_values === "object") {
+    ctx.env_values = Object.fromEntries(
+      Object.entries(ctx.env_values).map(([name, values]) => [
+        name,
+        Array.isArray(values) ? values.map(String) : values,
+      ]),
+    );
   }
 
   if (Array.isArray(ctx.fds)) {

@@ -20,6 +20,7 @@
 #import <XCTest/XCTest.h>
 #include <bsm/libbsm.h>
 
+#include <chrono>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@
 #import "Source/common/SNTStoredExecutionEvent.h"
 #import "Source/common/SNTTemporaryAdminPolicy.h"
 #import "Source/common/SNTXPCNotifierInterface.h"
+#include "Source/santad/CommandExecutor.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/Logs/EndpointSecurity/MockLogger.h"
@@ -74,8 +76,28 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
 - (BOOL)shouldRejectManualRuleChangeAddingRules:(BOOL)addingRules;
 @property(readonly) dispatch_queue_t binaryUploadQ;
 @property(readonly) dispatch_queue_t packageInventoryQ;
+@property(readonly) dispatch_queue_t fileDeleteQ;
 @property(copy) void (^flushCacheBlock)(santa::FlushCacheMode, santa::FlushCacheReason);
 @end
+
+namespace {
+
+// Records the deadline DeleteFiles gets. The other commands return nil.
+class DeadlineRecordingExecutor : public santa::CommandExecutor {
+ public:
+  NSData* UploadBinary(NSData* request) override { return nil; }
+  NSData* RunPackageInventory(NSData* request) override { return nil; }
+  NSData* RunAIAccountInventory(NSData* request) override { return nil; }
+  NSData* RunAISessionScan(NSData* request) override { return nil; }
+  NSData* DeleteFiles(NSData* request, std::chrono::steady_clock::time_point deadline) override {
+    last_deadline = deadline;
+    return [NSData data];
+  }
+
+  std::chrono::steady_clock::time_point last_deadline;
+};
+
+}  // namespace
 
 @interface SNTDaemonControlControllerTest : XCTestCase
 @property id mockDatabaseController;
@@ -107,6 +129,12 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
 }
 
 - (SNTDaemonControlController*)controllerWithLogger:(std::shared_ptr<santa::Logger>)logger {
+  return [self controllerWithLogger:logger commandExecutor:nullptr];
+}
+
+- (SNTDaemonControlController*)controllerWithLogger:(std::shared_ptr<santa::Logger>)logger
+                                    commandExecutor:
+                                        (std::shared_ptr<santa::CommandExecutor>)commandExecutor {
   return [[SNTDaemonControlController alloc] initWithNotificationQueue:nil
       syncdQueue:nil
       netExtensionQueue:nil
@@ -123,7 +151,7 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
       }
       metricsExportBlock:^(void (^)(BOOL)) {
       }
-      binaryUploadController:nullptr];
+      commandExecutor:commandExecutor];
 }
 
 - (void)testSyncBundleEventStoresTheBundleHashedEvent {
@@ -211,6 +239,53 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
   XCTAssertNotNil(self.sut.binaryUploadQ);
   XCTAssertNotNil(self.sut.packageInventoryQ);
   XCTAssertNotEqual(self.sut.binaryUploadQ, self.sut.packageInventoryQ);
+}
+
+- (void)testFileDeleteUsesDedicatedQueue {
+  XCTAssertNotNil(self.sut.fileDeleteQ);
+  XCTAssertNotEqual(self.sut.fileDeleteQ, self.sut.binaryUploadQ);
+  XCTAssertNotEqual(self.sut.fileDeleteQ, self.sut.packageInventoryQ);
+}
+
+- (void)testDeleteFilesWithoutExecutorRepliesNil {
+  XCTestExpectation* replied = [self expectationWithDescription:@"reply"];
+  __block NSData* got = [NSData data];
+  [self.sut deleteFiles:[NSData data]
+                  reply:^(NSData* response) {
+                    got = response;
+                    [replied fulfill];
+                  }];
+  [self waitForExpectations:@[ replied ] timeout:5];
+  XCTAssertNil(got);
+}
+
+// The deadline counts from when santad received the request, not from when
+// it left the queue.
+- (void)testDeleteFilesDeadlineFromArrival {
+  auto executor = std::make_shared<DeadlineRecordingExecutor>();
+  SNTDaemonControlController* dc = [self controllerWithLogger:nullptr commandExecutor:executor];
+
+  // Hold the queue, as an earlier delete would.
+  dispatch_semaphore_t release = dispatch_semaphore_create(0);
+  dispatch_async(dc.fileDeleteQ, ^{
+    dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER);
+  });
+
+  XCTestExpectation* replied = [self expectationWithDescription:@"reply"];
+  std::chrono::steady_clock::time_point before = std::chrono::steady_clock::now();
+  [dc deleteFiles:[NSData data]
+            reply:^(NSData* response) {
+              [replied fulfill];
+            }];
+  std::chrono::steady_clock::time_point submitted = std::chrono::steady_clock::now();
+  // A deadline taken after the release is then later than submitted.
+  while (std::chrono::steady_clock::now() <= submitted) {
+  }
+  dispatch_semaphore_signal(release);
+  [self waitForExpectations:@[ replied ] timeout:5];
+
+  XCTAssertTrue(executor->last_deadline >= before + santa::kFileDeleteDeadline);
+  XCTAssertTrue(executor->last_deadline <= submitted + santa::kFileDeleteDeadline);
 }
 
 // ---- Shape validation ------------------------------------------------
@@ -423,9 +498,7 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
                       eventDetailButtonText:nil
                                   timestamp:0
                                     comment:nil
-                                    celExpr:(state == SNTRuleStateCEL || state == SNTRuleStateCELv2)
-                                                ? @"ALLOWLIST_COMPILER"
-                                                : nil
+                                    celExpr:state == SNTRuleStateCEL ? @"ALLOWLIST_COMPILER" : nil
                              seatbeltPolicy:nil
                                      ruleId:0
                                       error:nil];
@@ -447,7 +520,7 @@ static NSString* const kCDHash = @"0102030405060708090a0b0c0d0e0f1011121314";
        FlushCacheMode::kCompilerDecisionsOnly},
       {SNTRuleTypeBinary, SNTRuleStateCEL, SNTRuleTypeBinary, SNTRuleStateAllow,
        FlushCacheMode::kCompilerDecisionsOnly},
-      {SNTRuleTypeSigningID, SNTRuleStateCELv2, SNTRuleTypeSigningID, SNTRuleStateAllow,
+      {SNTRuleTypeSigningID, SNTRuleStateCEL, SNTRuleTypeSigningID, SNTRuleStateAllow,
        FlushCacheMode::kCompilerDecisionsOnly},
       {SNTRuleTypeBinary, SNTRuleStateBlock, SNTRuleTypeBinary, SNTRuleStateBlock,
        FlushCacheMode::kCompilerDecisionsOnly},
@@ -997,7 +1070,7 @@ static const uid_t kUnknownLocalUser = 0x7fff1001;
       }
       metricsExportBlock:^(void (^)(BOOL)) {
       }
-      binaryUploadController:nullptr];
+      commandExecutor:nullptr];
 }
 
 // A GUI notifier that records whether it was asked to authorize Admin Mode and

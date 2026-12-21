@@ -31,6 +31,7 @@
 #import "Source/common/SNTXPCUnprivilegedControlInterface.h"
 #import "Source/common/SystemResources.h"
 #import "Source/common/faa/WatchItems.h"
+#import "Source/santactl/Commands/SNTCommandVersion.h"
 #import "Source/santactl/SNTCommand.h"
 #import "Source/santactl/SNTCommandController.h"
 
@@ -165,12 +166,23 @@ REGISTER_COMMAND_NAME(@"doctor")
 }
 
 - (void)runWithArguments:(NSArray*)arguments {
+  [self reportVersions];
+
   BOOL err = NO;
   err |= [self validateProcesses];
   err |= [self reportSystemIntegrityProtection];
   err |= [self validateConfiguration];
   err |= [self validateSync];
   exit(err);
+}
+
+- (void)reportVersions {
+  print(@"=> Santa versions...");
+  SNTCommandVersion* version = [[SNTCommandVersion alloc] initWithDaemonConnection:self.daemonConn];
+  for (NSString* line in [version versionTableLines]) {
+    print(@"    %s", line.UTF8String);
+  }
+  print(@"");
 }
 
 - (BOOL)validateProcesses {

@@ -48,6 +48,7 @@ NEWSYSLOG_CONF="/private/etc/newsyslog.d/com.northpolesec.santa.newsyslog.conf"
 # com.northpolesec.santa.newsyslog.conf, add the hash of the version it replaces.
 PREVIOUS_NEWSYSLOG_CONFS=(
   "d29cd01025aef9fe9e7e930550f9ac734a426f960f8c522f6f3b770a908c9dc0" # mode 644, flags NZ
+  "3e42d19f64b6f487d9f85d93433b2ddfdfd5b1cbc672314489d425bcfd350352" # mode 644, flags Z
 )
 
 # Succeeds if the newsyslog config is missing or is one that Santa shipped
@@ -64,6 +65,15 @@ function newsyslog_conf_is_stale {
 
 if newsyslog_conf_is_stale; then
   /bin/cp -vX "${CONF_DIR}/com.northpolesec.santa.newsyslog.conf" "${NEWSYSLOG_CONF}"
+
+  # newsyslog applies the config's mode, 600, only when it rotates. Apply it now
+  # to the live log and to the archives that already exist.
+  /usr/bin/find /private/var/db/santa -maxdepth 1 -type f \
+    \( -name santa.log -o -name 'santa.log.[0-9]*' \) -exec /bin/chmod 0600 {} +
+
+  # A process that opened the log before the chmod can still read it. Rotate the
+  # log so that new events go to a new file, which only the new mode allows.
+  /usr/sbin/newsyslog -F /var/db/santa/santa.log
 fi
 
 ################################################################################

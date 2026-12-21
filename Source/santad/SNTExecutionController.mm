@@ -27,7 +27,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -282,6 +281,15 @@ static bool SameBinary(const es_process_t* a, NSString* aSHA256, const es_proces
   return self;
 }
 
+- (void)applyAnnotationsForDecision:(SNTCachedDecision*)cd process:(audit_token_t)token {
+  if (!_processTree) return;
+  for (const auto& annotation : cd.pendingAnnotations) {
+    AddCELAnnotation(
+        *_processTree, santa::santad::process_tree::PidFromAuditToken(token), annotation.name,
+        {.fork = annotation.fork, .exec = annotation.exec, .session = annotation.session});
+  }
+}
+
 /// Records the kill this decision carries, if any, for the process `token` names.
 /// Called only from the paths where the execution actually proceeds.
 - (void)recordTimedRuleKillForDecision:(SNTCachedDecision*)cd process:(audit_token_t)token {
@@ -323,6 +331,7 @@ static bool SameBinary(const es_process_t* a, NSString* aSHA256, const es_proces
     case SNTEventStateAllowCompilerBinary: eventTypeStr = kAllowCompilerBinary; break;
     case SNTEventStateAllowCompilerCDHash: eventTypeStr = kAllowCompilerCDHash; break;
     case SNTEventStateAllowCompilerSigningID: eventTypeStr = kAllowCompilerSigningID; break;
+    case SNTEventStateAllowCompilerCELFallback: eventTypeStr = kAllowCompilerCELFallback; break;
     case SNTEventStateAllowTransitive: eventTypeStr = kAllowTransitive; break;
     case SNTEventStateBlockLongPath: eventTypeStr = kBlockLongPath; break;
     case SNTEventStateBlockCELFallback: eventTypeStr = kBlockCELFallback; break;
@@ -517,7 +526,8 @@ static void SuppressBlockUIIfKernelWillKill(SNTCachedDecision* cd, const es_proc
 static BOOL DecisionIsCompiler(SNTEventState decision) {
   return decision == SNTEventStateAllowCompilerBinary ||
          decision == SNTEventStateAllowCompilerSigningID ||
-         decision == SNTEventStateAllowCompilerCDHash;
+         decision == SNTEventStateAllowCompilerCDHash ||
+         decision == SNTEventStateAllowCompilerCELFallback;
 }
 
 // How long to hold this execution waiting for a transitive rule, or 0 not to
@@ -714,6 +724,9 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
         case SNTEventStateAllowCompilerBinary: cd.decision = SNTEventStateAllowBinary; break;
         case SNTEventStateAllowCompilerSigningID: cd.decision = SNTEventStateAllowSigningID; break;
         case SNTEventStateAllowCompilerCDHash: cd.decision = SNTEventStateAllowCDHash; break;
+        case SNTEventStateAllowCompilerCELFallback:
+          cd.decision = SNTEventStateAllowCELFallback;
+          break;
         default: break;
       }
     }
@@ -818,12 +831,12 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
 
   SuppressBlockUIIfKernelWillKill(cd, targetProc, esMsg->event.exec.image_cputype);
 
-  // Formulate an initial action from the decision. A seatbelt denial is not
-  // retained: the next exec of the vnode may carry a valid expectation.
+  // Non-cacheable denials must re-evaluate live state on the next exec.
+  // A seatbelt denial also cannot outlive its one-shot expectation.
   SNTAction action = (SNTEventStateAllow & cd.decision)
                          ? (cd.cacheable ? SNTActionRespondAllow : SNTActionRespondAllowNoCache)
-                     : cd.seatbeltRequired ? SNTActionRespondDenyOnce
-                                           : SNTActionRespondDeny;
+                     : (cd.seatbeltRequired || !cd.cacheable) ? SNTActionRespondDenyOnce
+                                                              : SNTActionRespondDeny;
 
   // Marked before the decision is first cached, so that no reader of the cache
   // sees a held execution unmarked.
@@ -900,7 +913,12 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
     // The hold's resolution responds, counts, logs, and reports the execution.
     return;
   } else {
-    // Respond with the decision.
+    // Publish before the auth reply lets the target fork or exec.
+    if (ACTION_IS_ALLOW(action)) {
+      [self applyAnnotationsForDecision:cd process:targetProc->audit_token];
+    } else {
+      cd.pendingAnnotations = {};
+    }
     postAction(action, cd);
 
     // Only recorded for an execution that proceeds: an in-window policy that
@@ -975,6 +993,7 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
             // Allow the binary to begin running. A hold that could not stop the
             // process already killed it.
             if (stoppedProc) {
+              [self applyAnnotationsForDecision:cd process:targetProc->audit_token];
               self.processControlBlock(newProcToken, ProcessControl::Resume);
             }
 
@@ -984,6 +1003,7 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
             // by audit token, so it never reaches a process that reused the pid.
             [self recordTimedRuleKillForDecision:cd process:targetProc->audit_token];
           } else {
+            cd.pendingAnnotations = {};
             // Decision stays as-is; only the extra field says why.
             cd.decisionExtra = DecisionExtra(cd.authorizationMethod,
                                              authenticated ? @"Approved After Expiry" : @"Denied");
@@ -1071,6 +1091,7 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
           cd.decisionExtra = @"Transitive rule created during exec hold";
         } else {
           result = ruleCreated ? @"RuleDoesNotApply" : @"TimedOut";
+          cd.pendingAnnotations = {};
           cd.decisionExtra = ruleCreated
                                  ? @"Transitive rule created during exec hold does not apply"
                                  : @"No transitive rule created before timeout";
@@ -1086,6 +1107,7 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
         // allowed again just before a resume, and only after a kill, so the
         // process never runs unless it is allowed.
         if (allowed) {
+          [self applyAnnotationsForDecision:cd process:token];
           self->_procSignalCache->remove(pidAndVersion);
           self.processControlBlock(token, ProcessControl::Resume);
         } else {
@@ -1161,6 +1183,7 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
   // Callers return before the common path's call to this.
   SuppressBlockUIIfKernelWillKill(cd, targetProc, esMsg->event.exec.image_cputype);
 
+  if (!ACTION_IS_ALLOW(action)) cd.pendingAnnotations = {};
   [[SNTDecisionCache sharedCache] cacheDecision:cd];
   postAction(action, cd);
 
@@ -1260,18 +1283,14 @@ static BOOL DecisionIsCompiler(SNTEventState decision) {
   se.secureSigningTime = cd.secureSigningTime;
   se.signingTime = cd.signingTime;
 
-  // Read after evaluation, so this includes anything the rule for this exec added.
   if (_processTree) {
-    auto annotation = _processTree->GetAnnotation<santa::santad::process_tree::CELAnnotator>(
-        santa::santad::process_tree::PidFromAuditToken(targetProc->audit_token));
-    if (annotation && *annotation) {
-      if (auto pb = (*annotation)->Proto()) {
-        NSMutableArray<NSString*>* names = [NSMutableArray arrayWithCapacity:pb->cel_size()];
-        for (const std::string& name : pb->cel()) {
-          [names addObject:santa::StringToNSString(name)];
-        }
-        se.annotations = names;
+    if (auto annotations = _processTree->ExportAnnotations(
+            santa::santad::process_tree::PidFromAuditToken(targetProc->audit_token))) {
+      NSMutableArray<NSString*>* names = [NSMutableArray arrayWithCapacity:annotations->cel_size()];
+      for (const std::string& name : annotations->cel()) {
+        [names addObject:santa::StringToNSString(name)];
       }
+      se.annotations = names;
     }
   }
 

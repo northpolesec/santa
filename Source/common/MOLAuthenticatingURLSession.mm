@@ -499,6 +499,9 @@ using ScopedSecTrustRef = santa::ScopedCFTypeRef<SecTrustRef>;
         addObject:[NSPredicate predicateWithFormat:@"SELF.issuerOrgUnit == %@", issuerOrgUnit]];
   }
 
+  // An AND of no predicates matches every certificate.
+  if (!predicates.count) return nil;
+
   NSCompoundPredicate* andPreds = [NSCompoundPredicate andPredicateWithSubpredicates:predicates];
 
   NSArray<MOLCertificate*>* filteredCerts = [array filteredArrayUsingPredicate:andPreds];

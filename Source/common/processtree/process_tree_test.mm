@@ -25,13 +25,17 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "Source/common/processtree/annotations/annotator.h"
 #include "Source/common/processtree/annotations/cel.h"
 #include "Source/common/processtree/annotations/originator.h"
 #include "Source/common/processtree/process.h"
+#include "Source/common/processtree/process_tree_macos.h"
 #include "Source/common/processtree/process_tree_test_helpers.h"
+#include "absl/functional/function_ref.h"
 #include "absl/synchronization/mutex.h"
 
 namespace ptpb = ::santa::telemetry::v1;
@@ -71,6 +75,34 @@ void TestAnnotator::AnnotateExec(ProcessTree& tree, const Process& orig_process,
 std::optional<::ptpb::Annotations> TestAnnotator::Proto() const {
   return std::nullopt;
 }
+
+// An annotator that contributes names to the tree's annotation index and
+// propagates to every descendant, unlike the CEL annotator's per-name flags.
+class IndexedTestAnnotator : public Annotator {
+ public:
+  explicit IndexedTestAnnotator(std::vector<std::string> names) : names_(std::move(names)) {}
+
+  void AnnotateFork(ProcessTree&, const Process&, const Process&) override {}
+  void AnnotateExec(ProcessTree&, const Process&, const Process&) override {}
+
+  // Inheritance is driven by the tree under its write lock, as the CEL
+  // annotator's is. A fresh object per descendant (rather than
+  // PropagatesWholly sharing) keeps each carrier independently countable.
+  std::shared_ptr<const Annotator> Propagate(bool) const override {
+    return std::make_shared<const IndexedTestAnnotator>(names_);
+  }
+
+  void ForEachIndexedName(absl::FunctionRef<void(std::string_view)> f) const override {
+    for (const std::string& name : names_) {
+      f(name);
+    }
+  }
+
+  std::optional<::ptpb::Annotations> Proto() const override { return std::nullopt; }
+
+ private:
+  std::vector<std::string> names_;
+};
 
 // Counts AnnotateExec invocations through a shared counter. Annotators run only
 // after a novel StepLocked, so the count reflects how many times an exec was
@@ -200,6 +232,24 @@ using namespace santa::santad::process_tree;
   // A different timestamp or target is a distinct, still-unseen event.
   XCTAssertFalse(self.tree->GetExecActor(exec_ts + 1, child_pid, exec_pid).already_seen);
   XCTAssertFalse(self.tree->GetExecActor(exec_ts, child_pid, child_pid).already_seen);
+}
+
+- (void)testParseProcArgsReturnsArgvAndEnvironment {
+  int argc = 2;
+  std::string args(reinterpret_cast<const char*>(&argc), sizeof(argc));
+  static constexpr char kStrings[] = "/bin/exe\0\0\0arg0\0arg1\0A=1\0B=2\0\0applev=x";
+  args.append(kStrings, sizeof(kStrings));
+  std::vector<std::string> env;
+  auto argv = ParseProcArgs(args, [&](std::string_view e) { env.emplace_back(e); });
+  XCTAssertTrue(argv.ok());
+  XCTAssertTrue(*argv == (std::vector<std::string>{"arg0", "arg1"}));
+  XCTAssertTrue(env == (std::vector<std::string>{"A=1", "B=2"}),
+                @"envp ends at the empty string, before applev");
+
+  env.clear();
+  args.resize(args.find("B=2") + 2);
+  XCTAssertTrue(ParseProcArgs(args, [&](std::string_view e) { env.emplace_back(e); }).ok());
+  XCTAssertTrue(env == (std::vector<std::string>{"A=1"}), @"A truncated entry is dropped");
 }
 
 // We can't test the full backfill process, as retrieving information on
@@ -834,6 +884,140 @@ using namespace santa::santad::process_tree;
   // Bounded wait so a hang fails here instead of blocking the suite.
   XCTAssertEqual(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)),
                  0, @"deep-chain teardown did not complete within 30s");
+}
+
+- (void)testAnnotationIndexTracksLiveCarriers {
+  std::vector<std::unique_ptr<Annotator>> annotators{};
+  auto tree = std::make_shared<ProcessTreeTestPeer>(std::move(annotators),
+                                                    /*removal_grace_ticks=*/10);
+  auto init = tree->InsertInit();
+  uint64_t event_id = 1;
+
+  XCTAssertFalse(tree->AnnotationExists("MARK"));
+
+  const struct Pid child_pid = {.pid = 2, .pidversion = 1};
+  tree->HandleFork(event_id++, init, child_pid);
+  auto child = *tree->Get(child_pid);
+  tree->AnnotateProcess(*child,
+                        std::make_shared<IndexedTestAnnotator>(std::vector<std::string>{"MARK"}));
+  XCTAssertTrue(tree->AnnotationExists("MARK"));
+
+  const struct Pid grandchild_pid = {.pid = 3, .pidversion = 1};
+  tree->HandleFork(event_id++, child, grandchild_pid);
+  auto grandchild = *tree->Get(grandchild_pid);
+  XCTAssertTrue(tree->AnnotationExists("MARK"));
+
+  tree->HandleExit(event_id++, *child);
+  XCTAssertTrue(tree->AnnotationExists("MARK"));
+
+  // The last carrier exiting drops the name immediately -- not when the
+  // process is eventually reaped. A dead process must not keep authorizing
+  // execs through the removal grace.
+  tree->HandleExit(event_id++, *grandchild);
+  XCTAssertFalse(tree->AnnotationExists("MARK"));
+  XCTAssertTrue(tree->Get(grandchild_pid).has_value());
+}
+
+- (void)testAnnotationIndexDoesNotDriftOnDuplicateDelivery {
+  std::vector<std::unique_ptr<Annotator>> annotators{};
+  auto tree = std::make_shared<ProcessTreeTestPeer>(std::move(annotators),
+                                                    /*removal_grace_ticks=*/10);
+  auto init = tree->InsertInit();
+
+  tree->AnnotateProcess(*init,
+                        std::make_shared<IndexedTestAnnotator>(std::vector<std::string>{"MARK"}));
+
+  // The same fork delivered twice (every tree-aware client informs the tree).
+  // The second is an exact duplicate, which the dedup gate rejects outright.
+  const struct Pid child_pid = {.pid = 2, .pidversion = 1};
+  tree->HandleFork(1, init, child_pid);
+  tree->HandleFork(1, init, child_pid);
+  // A third delivery carrying a DIFFERENT timestamp is novel to the dedup gate
+  // and gets all the way to the insert, where it loses the first-wins emplace.
+  // This is the case the "index only the winner" guard exists for.
+  tree->HandleFork(2, init, child_pid);
+  auto child = *tree->Get(child_pid);
+
+  tree->HandleExit(3, *child);
+  tree->HandleExit(3, *child);
+  tree->HandleExit(4, *init);
+
+  XCTAssertFalse(tree->AnnotationExists("MARK"));
+}
+
+- (void)testAnnotationIndexFollowsUpdateAnnotation {
+  std::vector<std::unique_ptr<Annotator>> annotators{};
+  auto tree = std::make_shared<ProcessTreeTestPeer>(std::move(annotators));
+  auto init = tree->InsertInit();
+
+  tree->AnnotateProcess(*init,
+                        std::make_shared<IndexedTestAnnotator>(std::vector<std::string>{"A"}));
+  XCTAssertTrue(tree->AnnotationExists("A"));
+  XCTAssertFalse(tree->AnnotationExists("B"));
+
+  tree->UpdateAnnotation<IndexedTestAnnotator>(
+      init->pid_, [](const IndexedTestAnnotator*) -> std::shared_ptr<const IndexedTestAnnotator> {
+        return std::make_shared<const IndexedTestAnnotator>(std::vector<std::string>{"B"});
+      });
+  XCTAssertFalse(tree->AnnotationExists("A"));
+  XCTAssertTrue(tree->AnnotationExists("B"));
+
+  // Returning nullptr leaves the annotation, and the index, alone.
+  tree->UpdateAnnotation<IndexedTestAnnotator>(
+      init->pid_, [](const IndexedTestAnnotator*) -> std::shared_ptr<const IndexedTestAnnotator> {
+        return nullptr;
+      });
+  XCTAssertTrue(tree->AnnotationExists("B"));
+}
+
+- (void)testAnnotationIndexIgnoresRetiredProcesses {
+  std::vector<std::unique_ptr<Annotator>> annotators{};
+  auto tree = std::make_shared<ProcessTreeTestPeer>(std::move(annotators));
+  auto init = tree->InsertInit();
+
+  // Annotating a process after its exit must not put anything in the index,
+  // even though the process stays in map_ for the removal grace.
+  const struct Pid late_pid = {.pid = 3, .pidversion = 1};
+  tree->HandleFork(1, init, late_pid);
+  auto late = *tree->Get(late_pid);
+  tree->HandleExit(2, *late);
+  tree->AnnotateProcess(*late,
+                        std::make_shared<IndexedTestAnnotator>(std::vector<std::string>{"LATE"}));
+  XCTAssertFalse(tree->AnnotationExists("LATE"));
+}
+
+// A client that lags past the dedup window can replay an old fork. The tree
+// inserts the child again, but nothing schedules its removal. That child must
+// not keep annotation_exists() true after the real carriers exit. The skip is
+// reported, because it also keeps a live process uncounted.
+- (void)testReplayedOldForkDoesNotKeepTheAnnotation {
+  std::vector<std::unique_ptr<Annotator>> annotators{};
+  std::vector<EventKind> late_inserts;
+  auto tree = std::make_shared<ProcessTreeTestPeer>(
+      std::move(annotators),
+      /*removal_grace_ticks=*/10,
+      [&late_inserts](EventKind kind) { late_inserts.push_back(kind); });
+  auto init = tree->InsertInit();
+
+  const struct Pid parent_pid = {.pid = 2, .pidversion = 1};
+  tree->HandleFork(1, init, parent_pid);
+  auto parent = *tree->Get(parent_pid);
+  tree->AnnotateProcess(*parent,
+                        std::make_shared<IndexedTestAnnotator>(std::vector<std::string>{"MARK"}));
+  // Newer events move the tree well past the removal grace.
+  tree->HandleFork(100, init, {.pid = 99, .pidversion = 1});
+
+  // The replayed fork is older than the grace, and novel to the dedup gate.
+  const struct Pid replayed_pid = {.pid = 3, .pidversion = 1};
+  XCTAssertTrue(late_inserts.empty(), @"events inside the grace are not late inserts");
+  tree->HandleFork(5, parent, replayed_pid);
+  XCTAssertTrue(tree->Get(replayed_pid).has_value());
+  XCTAssertTrue(late_inserts == std::vector<EventKind>{EventKind::kFork},
+                @"the late fork that stays out of the index is reported once");
+
+  tree->HandleExit(101, *parent);
+  XCTAssertFalse(tree->AnnotationExists("MARK"),
+                 @"a replayed fork must not keep the annotation after its parent exits");
 }
 
 @end

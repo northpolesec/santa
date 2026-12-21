@@ -25,7 +25,9 @@ objc_library(
     sdk_dylibs = [
         "EndpointSecurity",
     ],
+    visibility = ["//:santa_package_group"],
     deps = [
+        ":CELv2Engine",
         ":SNTDatabaseTable",
         "//Source/common:CertificateHelpers",
         "//Source/common:MOLCertificate",
@@ -47,6 +49,7 @@ objc_library(
         "//Source/common:SigningIDHelpers",
         "//Source/common:String",
         "//Source/common/cel:CEL",
+        "@santa_internal//santad:CELv2Engine",
     ],
 )
 
@@ -171,6 +174,7 @@ objc_library(
     name = "SNTNotificationQueue",
     srcs = ["SNTNotificationQueue.mm"],
     hdrs = ["SNTNotificationQueue.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:MOLXPCConnection",
         "//Source/common:RingBuffer",
@@ -293,7 +297,9 @@ objc_library(
     name = "SNTPolicyProcessor",
     srcs = ["SNTPolicyProcessor.mm"],
     hdrs = ["SNTPolicyProcessor.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
+        ":CELv2Engine",
         ":EntitlementsFilter",
         ":SNTRuleTable",
         "//Source/common:CertificateHelpers",
@@ -317,8 +323,9 @@ objc_library(
         "//Source/common/processtree:process_tree",
         "@FMDB",
         "@abseil-cpp//absl/container:flat_hash_map",
+        "@cel-cpp//eval/public:base_activation",
         "@northpolesec_protos//cel:v1_cc_proto",
-        "@northpolesec_protos//celv2:v2_cc_proto",
+        "@santa_internal//santad:CELv2Engine",
     ],
 )
 
@@ -326,6 +333,7 @@ santa_unit_test(
     name = "SNTPolicyProcessorTest",
     srcs = ["SNTPolicyProcessorTest.mm"],
     deps = [
+        ":CELv2Engine",
         ":EntitlementsFilter",
         ":SNTPolicyProcessor",
         ":SNTRuleTable",
@@ -336,7 +344,10 @@ santa_unit_test(
         "//Source/common:SNTFileInfo",
         "//Source/common:SNTRule",
         "//Source/common:TestUtils",
+        "//Source/common/cel:CEL",
         "@OCMock",
+        "@cel-cpp//eval/public:base_activation",
+        "@northpolesec_protos//cel:v1_cc_proto",
     ],
 )
 
@@ -506,6 +517,7 @@ objc_library(
     name = "ProcessControl",
     srcs = ["ProcessControl.mm"],
     hdrs = ["ProcessControl.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:AuditUtilities",
         "//Source/common:SNTLogging",
@@ -556,16 +568,43 @@ objc_library(
     name = "CELActivation",
     srcs = ["CELActivation.mm"],
     hdrs = ["CELActivation.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
+        ":CELActivationImpl",
+        ":CELv2Engine",
         ":SNTPolicyProcessor",
         "//Source/common:SigningIDHelpers",
+        "//Source/common/cel:CEL",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/processtree:process_tree",
+        "@abseil-cpp//absl/time",
+        "@santa_internal//santad:CELv2Engine",
+    ],
+)
+
+objc_library(
+    name = "CELActivationImpl",
+    hdrs = ["CELActivationImpl.h"],
+    visibility = ["//:santa_package_group"],
+    deps = [
         "//Source/common:String",
         "//Source/common/cel:CEL",
         "//Source/common/es:EndpointSecurityAPI",
         "//Source/common/es:EndpointSecurityMessage",
-        "//Source/common/processtree:process",
-        "//Source/common/processtree:process_tree",
-        "//Source/common/processtree/annotations:cel",
+    ],
+)
+
+objc_library(
+    name = "CELv2Engine",
+    hdrs = ["CELv2Engine.h"],
+    visibility = ["//:santa_package_group"],
+    deps = [
+        "//Source/common:SNTCachedDecision",
+        "//Source/common:SNTCommonEnums",
+        "//Source/common/cel:Annotation",
+        "//Source/common/cel:TimeWindow",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/time",
     ],
@@ -580,6 +619,8 @@ santa_unit_test(
     ],
     deps = [
         ":CELActivation",
+        ":CELv2Engine",
+        "//Source/common:SNTProcessAnnotator",
         "//Source/common:TestUtils",
         "//Source/common/cel:CEL",
         "//Source/common/es:EndpointSecurityMessage",
@@ -588,8 +629,8 @@ santa_unit_test(
         "//Source/common/processtree:process",
         "//Source/common/processtree:process_tree",
         "//Source/common/processtree:process_tree_test_helpers",
-        "//Source/common/processtree/annotations:cel",
-        "@abseil-cpp//absl/time",
+        "//Source/common/processtree/annotations:configured",
+        "@cel-cpp//eval/public:base_activation",
         "@googletest//:gtest",
     ],
 )
@@ -598,6 +639,7 @@ objc_library(
     name = "SNTExecutionController",
     srcs = ["SNTExecutionController.mm"],
     hdrs = ["SNTExecutionController.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         ":CELActivation",
         ":PendingExecCoordinator",
@@ -957,6 +999,10 @@ objc_library(
     sdk_dylibs = [
         "EndpointSecurity",
     ],
+    visibility = [
+        ":__subpackages__",
+        "@santanetd//:__subpackages__",
+    ],
     deps = [
         "//Source/common:String",
         "//Source/common/es:EndpointSecurityMessage",
@@ -1072,86 +1118,26 @@ objc_library(
 )
 
 objc_library(
-    name = "SleighLauncher",
-    srcs = ["SleighLauncher.mm"],
-    hdrs = ["SleighLauncher.h"],
-    deps = [
-        "//Source/common:MOLCodesignChecker",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTDropRootPrivs",
-        "//Source/common:SNTExportConfiguration",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTSystemInfo",
-        "//Source/common:String",
-        "@abseil-cpp//absl/cleanup:cleanup",
-        "@abseil-cpp//absl/status:statusor",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//common:aiaccountinventory_cc_proto",
-        "@northpolesec_protos//common:packageinventory_cc_proto",
-        "@northpolesec_protos//common:signals_cc_proto",
-        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
-    ],
+    name = "CommandExecutor",
+    hdrs = ["CommandExecutor.h"],
+    visibility = ["//:santa_package_group"],
+)
+
+objc_library(
+    name = "TelemetryExporter",
+    hdrs = ["TelemetryExporter.h"],
+    visibility = ["//:santa_package_group"],
+    deps = ["@abseil-cpp//absl/status"],
 )
 
 objc_library(
     name = "SignalScanner",
-    srcs = ["SignalScanner.mm"],
     hdrs = ["SignalScanner.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
-        ":SleighLauncher",
-        "//Source/common:SNTLogging",
         "//Source/common:SNTSignal",
         "//Source/common:SNTStoredSignalReport",
         "//Source/common:ScopedFile",
-        "@abseil-cpp//absl/base:core_headers",
-        "@abseil-cpp//absl/cleanup",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/synchronization",
-        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
-    ],
-)
-
-santa_unit_test(
-    name = "SleighLauncherTest",
-    srcs = ["SleighLauncherTest.mm"],
-    deps = [
-        ":SleighLauncher",
-        "@abseil-cpp//absl/status:statusor",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//common:aiaccountinventory_cc_proto",
-        "@northpolesec_protos//common:packageinventory_cc_proto",
-        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
-    ],
-)
-
-objc_library(
-    name = "SNTBinaryUploadController",
-    srcs = ["SNTBinaryUploadController.mm"],
-    hdrs = ["SNTBinaryUploadController.h"],
-    deps = [
-        ":SleighLauncher",
-        "//Source/common:MOLCodesignChecker",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTLogging",
-        "//Source/common:String",
-        "@abseil-cpp//absl/cleanup:cleanup",
-        "@abseil-cpp//absl/status:statusor",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTBinaryUploadControllerTest",
-    srcs = ["SNTBinaryUploadControllerTest.mm"],
-    deps = [
-        ":SNTBinaryUploadController",
-        ":SleighLauncher",
-        "//Source/common:SNTConfigurator",
-        "@abseil-cpp//absl/status:statusor",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
     ],
 )
 
@@ -1170,7 +1156,7 @@ objc_library(
         ":EndpointSecurityWriterSpool",
         ":EndpointSecurityWriterSyslog",
         ":SNTDecisionCache",
-        ":SleighLauncher",
+        ":TelemetryExporter",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTExportConfiguration",
@@ -1259,7 +1245,7 @@ objc_library(
         "//Source/common:String",
         "//Source/common:SystemResources",
         "//Source/common:Timer",
-        "//Source/common/cel:CEL",
+        "//Source/common/cel:TimeWindow",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/time",
     ],
@@ -1319,6 +1305,7 @@ santa_unit_test(
     name = "SNTDaemonControlControllerTest",
     srcs = ["SNTDaemonControlControllerTest.mm"],
     deps = [
+        ":CommandExecutor",
         ":MockLogger",
         ":SNTDaemonControlController",
         ":SNTDatabaseController",
@@ -1399,9 +1386,9 @@ objc_library(
         ":AdminGroupMembership",
         ":AdminUserState",
         ":AuthResultCache",
+        ":CommandExecutor",
         ":EndpointSecurityLogger",
         ":KillingMachine",
-        ":SNTBinaryUploadController",
         ":SNTDatabaseController",
         ":SNTEventTable",
         ":SNTNetworkExtensionQueue",
@@ -1409,7 +1396,6 @@ objc_library(
         ":SNTRuleTable",
         ":SNTSyncdQueue",
         ":SandboxExpectations",
-        ":SleighLauncher",
         ":TemporaryAdminMode",
         ":TemporaryMonitorMode",
         "//Source/common:AccountLookup",
@@ -1441,8 +1427,6 @@ objc_library(
         "//Source/common:SNTXPCSyncServiceInterface",
         "//Source/common/faa:WatchItems",
         "@FMDB",
-        "@abseil-cpp//absl/status",
-        "@northpolesec_protos//commands:v1_cc_proto",
         "@santanetd//src/santanetd:SNDNetworkFlowDecision",
         "@santanetd//src/santanetd:SNDProcessFlows",
     ],
@@ -1471,11 +1455,11 @@ objc_library(
     hdrs = ["Santad.h"],
     deps = [
         ":AuthResultCache",
+        ":CommandExecutor",
         ":DaemonConfigBundle",
         ":EndpointSecurityLogger",
         ":FAAPolicyProcessor",
         ":Metrics",
-        ":SNTBinaryUploadController",
         ":SNTCompilerController",
         ":SNTDaemonControlController",
         ":SNTDatabaseController",
@@ -1494,7 +1478,6 @@ objc_library(
         ":SNTRuleTable",
         ":SNTSyncdQueue",
         ":SandboxExpectations",
-        ":SleighLauncher",
         ":TTYWriter",
         "//Source/common:MOLXPCConnection",
         "//Source/common:PowerMonitor",
@@ -1515,7 +1498,9 @@ objc_library(
         "//Source/common/es:EndpointSecurityEnricher",
         "//Source/common/faa:WatchItemPolicy",
         "//Source/common/faa:WatchItems",
+        "//Source/common/processtree:SNTEndpointSecurityAdapter",
         "//Source/common/processtree:process_tree",
+        "@santa_internal//santad:CommandExecutor",
     ],
 )
 
@@ -1543,8 +1528,8 @@ objc_library(
         ":SNTTimedRuleKills",
         ":SandboxExpectations",
         ":SignalScanner",
-        ":SleighLauncher",
         ":TTYWriter",
+        ":TelemetryExporter",
         "//Source/common:MOLXPCConnection",
         "//Source/common:PrefixTree",
         "//Source/common:RingBuffer",
@@ -1564,7 +1549,10 @@ objc_library(
         "//Source/common/es:EndpointSecurityEnricher",
         "//Source/common/faa:WatchItems",
         "//Source/common/processtree:process_tree",
+        "//Source/common/processtree/annotations:configured",
         "//Source/common/processtree/annotations:originator",
+        "@santa_internal//santad:SignalScanner",
+        "@santa_internal//santad:TelemetryExporter",
     ],
 )
 
@@ -1725,6 +1713,7 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
+        ":CELv2Engine",
         ":SNTRuleTable",
         "//Source/common:CertificateHelpers",
         "//Source/common:MOLCertificate",
@@ -1965,7 +1954,7 @@ santa_unit_test(
         ":EndpointSecurityWriterNull",
         ":EndpointSecurityWriterSpool",
         ":EndpointSecurityWriterSyslog",
-        ":SleighLauncher",
+        ":TelemetryExporter",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTExportConfiguration",
         "//Source/common:TelemetryEventMap",
@@ -2061,6 +2050,43 @@ santa_unit_test(
     ],
 )
 
+objc_library(
+    name = "SNTExecutionControllerTestLib",
+    testonly = 1,
+    srcs = ["SNTExecutionControllerTestBase.mm"],
+    hdrs = ["SNTExecutionControllerTestBase.h"],
+    sdk_dylibs = [
+        "EndpointSecurity",
+        "bsm",
+    ],
+    visibility = ["//:santa_package_group"],
+    deps = [
+        ":EntitlementsFilter",
+        ":ProcessControl",
+        ":SNTDecisionCache",
+        ":SNTEventTable",
+        ":SNTExecutionController",
+        ":SNTNotificationQueue",
+        ":SNTPolicyProcessor",
+        ":SNTRuleTable",
+        ":SandboxExpectations",
+        ":TTYWriter",
+        "//Source/common:MOLCodesignChecker",
+        "//Source/common:SNTCachedDecision",
+        "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTConfigurator",
+        "//Source/common:SNTFileInfo",
+        "//Source/common:SNTMetricSet",
+        "//Source/common:SNTRule",
+        "//Source/common:SNTRuleIdentifiers",
+        "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
+        "@OCMock",
+        "@googletest//:gtest",
+    ],
+)
+
 santa_unit_test(
     name = "SNTExecutionControllerTest",
     srcs = ["SNTExecutionControllerTest.mm"],
@@ -2072,10 +2098,11 @@ santa_unit_test(
         ":EntitlementsFilter",
         ":PendingExecCoordinator",
         ":ProcessControl",
-        ":SNTDatabaseController",
         ":SNTDecisionCache",
         ":SNTEventTable",
         ":SNTExecutionController",
+        ":SNTExecutionControllerTestLib",
+        ":SNTNotificationQueue",
         ":SNTPolicyProcessor",
         ":SNTRuleTable",
         ":SNTTimedRuleKills",
@@ -2091,7 +2118,9 @@ santa_unit_test(
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTRule",
         "//Source/common:SNTRuleIdentifiers",
-        "//Source/common:SNTStoredEvent",
+        "//Source/common:SNTSandboxExecRequest",
+        "//Source/common:SNTStoredExecutionEvent",
+        "//Source/common:SantaVnode",
         "//Source/common:TestUtils",
         "//Source/common/es:EndpointSecurityMessage",
         "//Source/common/es:MockEndpointSecurityAPI",
@@ -2100,6 +2129,7 @@ santa_unit_test(
         "//Source/common/processtree:process_tree_test_helpers",
         "//Source/common/processtree/annotations:cel",
         "@OCMock",
+        "@googletest//:gtest",
     ],
 )
 
@@ -2139,6 +2169,7 @@ santa_unit_test(
     ],
     deps = [
         ":AuthResultCache",
+        ":MockFAAPolicyProcessor",
         ":SNTEndpointSecurityAuthorizer",
         ":SNTEndpointSecurityDataFileAccessAuthorizer",
         "//Source/common:SNTConfigurator",
@@ -2351,7 +2382,6 @@ test_suite(
         ":RateLimiterTest",
         ":SNTApplicationCoreMetricsTest",
         ":SNTBelievableClockTest",
-        ":SNTBinaryUploadControllerTest",
         ":SNTCompilerControllerTest",
         ":SNTDaemonControlControllerTest",
         ":SNTDecisionCacheTest",
@@ -2373,17 +2403,18 @@ test_suite(
         ":SNTTimedRuleKillsTest",
         ":SandboxExpectationsTest",
         ":SantadTest",
-        ":SleighLauncherTest",
         ":TTYWriterTest",
         ":TemporaryAdminModeTest",
         ":TemporaryMonitorModeTest",
         "//Source/common/es:ESCacheFlusherTest",
+        "//Source/common/es:EndpointSecurityAPITest",
         "//Source/common/es:EndpointSecurityClientTest",
         "//Source/common/es:EndpointSecurityEnricherTest",
         "//Source/common/es:EndpointSecurityMessageTest",
         "//Source/common/es:SNTEndpointSecurityClientTest",
         "//Source/common/processtree:process_tree_test",
         "//Source/common/processtree/annotations:cel_test",
+        "//Source/common/processtree/annotations:configured_test",
         "//Source/common/processtree/annotations:originator_test",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:StreamBatchersTest",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:fsspool_test",

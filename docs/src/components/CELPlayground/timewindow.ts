@@ -1,7 +1,7 @@
 // Time window math for policy_for_range(), today() and today(tz), ported from
-// Source/common/cel/PolicyForRangeFunction.mm so the playground answers the way
-// santad does. Instants are Dates; zones are either a fixed offset from UTC or
-// an IANA name resolved through Intl.
+// Source/common/cel/TimeWindow.mm so the playground answers the way santad
+// does. Instants are Dates; zones are either a fixed offset from UTC or an
+// IANA name resolved through Intl.
 
 export type Zone =
   | { kind: "fixed"; offsetSeconds: number }

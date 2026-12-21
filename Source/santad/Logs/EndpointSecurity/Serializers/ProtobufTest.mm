@@ -773,6 +773,7 @@ void SerializeAndCheckNonESEvents(
       {SNTEventStateAllowCompilerBinary, ::pbv1::Execution::DECISION_ALLOW_COMPILER},
       {SNTEventStateAllowCompilerCDHash, ::pbv1::Execution::DECISION_ALLOW_COMPILER},
       {SNTEventStateAllowCompilerSigningID, ::pbv1::Execution::DECISION_ALLOW_COMPILER},
+      {SNTEventStateAllowCompilerCELFallback, ::pbv1::Execution::DECISION_ALLOW_COMPILER},
       {SNTEventStateAllowTransitive, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowPendingTransitive, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowTeamID, ::pbv1::Execution::DECISION_ALLOW},
@@ -788,7 +789,7 @@ void SerializeAndCheckNonESEvents(
 
 - (void)testGetReasonEnum {
   for (uint64_t i = 0; i <= 64; i++) {
-    SNTEventState state = static_cast<SNTEventState>(i == 0 ? 0 : 1 << (i - 1));
+    SNTEventState state = static_cast<SNTEventState>(i == 0 ? 0 : 1ULL << (i - 1));
     ::pbv1::Execution::Reason want = ::pbv1::Execution::REASON_UNKNOWN;
     switch (state) {
       case SNTEventStateUnknown: want = ::pbv1::Execution::REASON_UNKNOWN; break;
@@ -822,6 +823,9 @@ void SerializeAndCheckNonESEvents(
       case SNTEventStateAllowCompilerSigningID: want = ::pbv1::Execution::REASON_SIGNING_ID; break;
       case SNTEventStateAllowCompilerCDHash: want = ::pbv1::Execution::REASON_CDHASH; break;
       case SNTEventStateAllowCELFallback: want = ::pbv1::Execution::REASON_CEL_FALLBACK; break;
+      case SNTEventStateAllowCompilerCELFallback:
+        want = ::pbv1::Execution::REASON_CEL_FALLBACK;
+        break;
       case SNTEventStateAllowPlatform: want = ::pbv1::Execution::REASON_PLATFORM; break;
       case SNTEventStateBlock: want = ::pbv1::Execution::REASON_UNKNOWN; break;
       case SNTEventStateAllow: want = ::pbv1::Execution::REASON_UNKNOWN; break;

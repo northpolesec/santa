@@ -44,7 +44,7 @@ export function MultiSelector({
   const isBrowser = useIsBrowser();
 
   return (
-    <Select
+    <Select<Option, true>
       isMulti
       value={selectedOptions}
       onChange={(newValue) => {

@@ -50,25 +50,11 @@
 #include "Source/santad/ProcessControl.h"
 #import "Source/santad/SNTDecisionCache.h"
 #import "Source/santad/SNTExecutionController.h"
+#import "Source/santad/SNTExecutionControllerTestBase.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #import "Source/santad/SNTPolicyProcessor.h"
 #import "Source/santad/SNTTimedRuleKills.h"
 #include "Source/santad/SandboxExpectations.h"
-
-using santa::Message;
-
-using PostActionBlock = bool (^)(SNTAction, SNTCachedDecision*);
-using VerifyPostActionBlock = PostActionBlock (^)(SNTAction);
-
-static const char* kExampleSigningID = "example.signing.id";
-static const char* kExampleTeamID = "myteamid";
-
-VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) {
-  return ^bool(SNTAction gotAction, SNTCachedDecision* cd) {
-    XCTAssertEqual(gotAction, wantAction);
-    return true;
-  };
-};
 
 static NSString* HexString(const uint8_t* bytes, size_t len) {
   NSMutableString* s = [NSMutableString stringWithCapacity:len * 2];
@@ -88,105 +74,10 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
                                                resolvedPath:nil];
 }
 
-@interface SNTExecutionController (Testing)
-- (void)createRuleForStandaloneModeEvent:(SNTStoredExecutionEvent*)se;
+@interface SNTExecutionControllerTest : SNTExecutionControllerTestBase
 @end
 
-@interface SNTConfigurator (Testing)
-- (instancetype)initWithSyncStateFile:(NSString*)syncStateFilePath
-                            stateFile:(NSString*)stateFilePath
-            syncStateAccessAuthorizer:(BOOL (^)(void))syncStateAccessAuthorizer
-                stateAccessAuthorizer:(BOOL (^)(void))stateAccessAuthorizer;
-@property NSMutableDictionary* configState;
-@end
-
-@interface SNTRule ()
-// Making these properties readwrite makes some tests much easier to write.
-@property(readwrite) SNTRuleState state;
-@property(readwrite) SNTRuleType type;
-@property(readwrite) NSString* customMsg;
-@property(readwrite) NSString* celExpr;
-@end
-
-@interface SNTExecutionControllerTest : XCTestCase
-@property id mockDecisionCache;
-@property id mockConfigurator;
-@property id mockCodesignChecker;
-@property id mockFileInfo;
-@property id mockRuleDatabase;
-@property id mockEventDatabase;
-
-@property SNTExecutionController* sut;
-// What the policy processor answers when a held execution's rule is created.
-@property BOOL transitiveRuleApplies;
-// Order of a hold's decision-cache restore and its log, by the hold helper.
-@property NSMutableArray<NSString*>* holdResolutionOrder;
-// One entry per -holdExecution: of the held target in the last transitive hold run.
-@property NSMutableArray<NSNumber*>* heldExecutionMarks;
-@end
-
-@implementation SNTExecutionControllerTest {
-  std::shared_ptr<santa::SandboxExpectations> _sandboxExpectations;
-}
-
-- (void)setUp {
-  [super setUp];
-
-  self.transitiveRuleApplies = YES;
-  self.mockDecisionCache = OCMStrictClassMock([SNTDecisionCache class]);
-  OCMStub([self.mockDecisionCache sharedCache]).andReturn(self.mockDecisionCache);
-  OCMStub([self.mockDecisionCache cacheDecision:OCMOCK_ANY]).andReturn(YES);
-
-  [[SNTMetricSet sharedInstance] reset];
-
-  self.mockCodesignChecker = OCMClassMock([MOLCodesignChecker class]);
-  OCMStub([self.mockCodesignChecker alloc]).andReturn(self.mockCodesignChecker);
-  OCMStub([self.mockCodesignChecker initWithBinaryPath:OCMOCK_ANY error:[OCMArg setTo:NULL]])
-      .andReturn(self.mockCodesignChecker);
-
-  self.mockConfigurator = OCMClassMock([SNTConfigurator class]);
-  OCMStub([self.mockConfigurator configurator]).andReturn(self.mockConfigurator);
-  NSURL* url = [NSURL URLWithString:@"https://localhost/test"];
-  OCMStub([self.mockConfigurator syncBaseURL]).andReturn(url);
-
-  self.mockFileInfo = OCMClassMock([SNTFileInfo class]);
-  OCMStub([self.mockFileInfo alloc]).andReturn(self.mockFileInfo);
-  OCMStub([self.mockFileInfo initWithEndpointSecurityFile:NULL error:[OCMArg setTo:nil]])
-      .ignoringNonObjectArgs()
-      .andReturn(self.mockFileInfo);
-  OCMStub([self.mockFileInfo codesignCheckerWithError:[OCMArg setTo:nil]])
-      .andReturn(self.mockCodesignChecker);
-
-  self.mockRuleDatabase = OCMClassMock([SNTRuleTable class]);
-  self.mockEventDatabase = OCMClassMock([SNTEventTable class]);
-
-  std::shared_ptr<santa::EntitlementsFilter> entitlementsFilter =
-      santa::EntitlementsFilter::Create(@[], @[]);
-  SNTPolicyProcessor* policyProcessor =
-      [[SNTPolicyProcessor alloc] initWithRuleTable:self.mockRuleDatabase
-                                 entitlementsFilter:entitlementsFilter];
-
-  _sandboxExpectations = std::make_shared<santa::SandboxExpectations>();
-  self.sut = [[SNTExecutionController alloc] initWithRuleTable:self.mockRuleDatabase
-                                                    eventTable:self.mockEventDatabase
-                                                 notifierQueue:nil
-                                                    syncdQueue:nil
-                                                        logger:nullptr
-                                                     ttyWriter:santa::TTYWriter::Create(true)
-                                               policyProcessor:policyProcessor
-                                           processControlBlock:santa::ProdSuspendResumeBlock()
-                                                   processTree:nullptr
-                                           sandboxExpectations:_sandboxExpectations
-                                                timedRuleKills:nil
-                                               believableClock:nil
-                                        pendingExecCoordinator:nullptr];
-}
-
-- (void)tearDown {
-  // Make sure `self.sut` is deallocated before the mocks are deallocated and
-  // call into `stopMocking`.
-  self.sut = nil;
-}
+@implementation SNTExecutionControllerTest
 
 - (void)checkMetricCounters:(const NSString*)expectedFieldValueName
                    expected:(NSNumber*)expectedValue {
@@ -310,52 +201,6 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
 }
 
-- (void)validateExecEvent:(SNTAction)wantAction
-             messageSetup:(void (^)(es_message_t*))messageSetupBlock {
-  [self validateExecEvent:wantAction args:{} messageSetup:messageSetupBlock];
-}
-
-- (void)validateExecEvent:(SNTAction)wantAction {
-  [self validateExecEvent:wantAction messageSetup:nil];
-}
-
-// Like validateExecEvent:messageSetup: but also stubs the argument vector the
-// CEL activation sees, so rules using `args` can be exercised.
-//
-// ExecArgs must be stubbed directly: EndpointSecurityAPI::ExecArgs calls the
-// free es_exec_arg_count()/es_exec_arg() functions rather than the virtual
-// ExecArgCount()/ExecArg() methods, so stubbing those has no effect here.
-- (void)validateExecEvent:(SNTAction)wantAction
-                     args:(std::vector<std::string>)args
-             messageSetup:(void (^)(es_message_t*))messageSetupBlock {
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {
-                                             .st_dev = 12,
-                                             .st_ino = 34,
-                                         });
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  esMsg.event.exec.target = &procExec;
-
-  if (messageSetupBlock) {
-    messageSetupBlock(&esMsg);
-  }
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(args));
-
-  {
-    Message msg(mockESApi, &esMsg);
-    [self.sut validateExecEvent:msg cachedDecision:nil postAction:verifyPostAction(wantAction)];
-  }
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-}
-
 // Stubs the source-process decision lookup used by the seatbelt self-exec
 // relaxation (-isSameBinaryAsInstigator:...). Pass nil to simulate no cached
 // decision for the instigator (forcing the (dev, ino) fallback), or a SHA-256 to
@@ -400,22 +245,6 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
                                             timedRuleKills:nil
                                            believableClock:nil
                                     pendingExecCoordinator:nullptr];
-}
-
-- (void)stubRule:(SNTRule*)rule forIdentifiers:(struct RuleIdentifiers)wantIdentifiers {
-  OCMStub([self.mockRuleDatabase executionRuleForIdentifiers:wantIdentifiers useCache:YES])
-      .ignoringNonObjectArgs()
-      .andDo(^(NSInvocation* inv) {
-        struct RuleIdentifiers gotIdentifiers = {};
-        [inv getArgument:&gotIdentifiers atIndex:2];
-
-        XCTAssertEqualObjects(gotIdentifiers.cdhash, wantIdentifiers.cdhash);
-        XCTAssertEqualObjects(gotIdentifiers.binarySHA256, wantIdentifiers.binarySHA256);
-        XCTAssertEqualObjects(gotIdentifiers.signingID, wantIdentifiers.signingID);
-        XCTAssertEqualObjects(gotIdentifiers.certificateSHA256, wantIdentifiers.certificateSHA256);
-        XCTAssertEqualObjects(gotIdentifiers.teamID, wantIdentifiers.teamID);
-      })
-      .andReturn(rule);
 }
 
 - (void)testCriticalSystemBinaryCheckSigningID {
@@ -750,7 +579,7 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeBinary;
   rule.celExpr = @"size(args) > 1 && args[1] == '--build' ? ALLOWLIST_COMPILER : BLOCKLIST";
   [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
@@ -768,7 +597,7 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeSigningID;
   rule.celExpr = @"size(args) > 1 && args[1] == '--build' ? ALLOWLIST_COMPILER : BLOCKLIST";
   [self stubRule:rule
@@ -788,7 +617,7 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeCDHash;
   rule.celExpr = @"size(args) > 1 && args[1] == '--build' ? ALLOWLIST_COMPILER : BLOCKLIST";
   [self stubRule:rule
@@ -810,12 +639,12 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeBinary;
   rule.celExpr = @"size(args) > 1 && args[1] == '--build' ? ALLOWLIST_COMPILER : BLOCKLIST";
   [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
 
-  [self validateExecEvent:SNTActionRespondDeny args:{"clang", "--link"} messageSetup:nil];
+  [self validateExecEvent:SNTActionRespondDenyOnce args:{"clang", "--link"} messageSetup:nil];
 }
 
 // Anti-over-fix guard: an ordinary, cacheable ALLOWLIST_COMPILER rule must keep
@@ -842,7 +671,7 @@ static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, con
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeBinary;
   rule.celExpr = @"target.is_platform_binary == false ? ALLOWLIST_COMPILER : BLOCKLIST";
   [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
@@ -1268,19 +1097,6 @@ static bool IsHeldTarget(const audit_token_t& token) {
 
 #pragma mark Transitive-rule hold
 
-// A process control block that records each operation and reports
-// `suspendSucceeds` for Suspend (ProdSuspendResumeBlock kills a target it could
-// not suspend and reports failure).
-static santa::ProcessControlBlock RecordingProcessControl(NSMutableArray<NSNumber*>* recorded,
-                                                          bool suspendSucceeds) {
-  return ^bool(audit_token_t token, santa::ProcessControl control) {
-    @synchronized(recorded) {
-      [recorded addObject:@((int)control)];
-    }
-    return control != santa::ProcessControl::Suspend || suspendSucceeds;
-  };
-}
-
 static bool Recorded(NSMutableArray<NSNumber*>* recorded, santa::ProcessControl control) {
   @synchronized(recorded) {
     return [recorded containsObject:@((int)control)];
@@ -1336,12 +1152,28 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
   esMsg.event.exec.target = &procExec;
 
+  using namespace santa::santad::process_tree;
+  auto tree = std::make_shared<ProcessTreeTestPeer>(std::vector<std::unique_ptr<Annotator>>{});
+  auto init = tree->InsertInit();
+  struct Pid target = {.pid = audit_token_to_pid(kHeldTarget),
+                       .pidversion = static_cast<uint64_t>(audit_token_to_pidversion(kHeldTarget))};
+  tree->HandleFork(1, init, target);
+  const auto pendingAnnotations = decision.pendingAnnotations;
+
   __block bool signaledOtherProcess = false;
-  santa::ProcessControlBlock targetProcessControl =
-      ^bool(audit_token_t token, santa::ProcessControl control) {
-        signaledOtherProcess |= !IsHeldTarget(token);
-        return processControl(token, control);
-      };
+  santa::ProcessControlBlock targetProcessControl = ^bool(audit_token_t token,
+                                                          santa::ProcessControl control) {
+    signaledOtherProcess |= !IsHeldTarget(token);
+    for (const auto& pending : pendingAnnotations) {
+      auto annotation = tree->GetAnnotation<CELAnnotator>(target);
+      bool present = annotation && *annotation && (*annotation)->Has(pending.name);
+      XCTAssertEqual(present, control == santa::ProcessControl::Resume,
+                     @"transitive hold publishes annotations only before Resume");
+      XCTAssertEqual(tree->AnnotationExists(pending.name), control == santa::ProcessControl::Resume,
+                     @"transitive hold counts live annotations only before Resume");
+    }
+    return processControl(token, control);
+  };
 
   OCMStub([mockPolicyProcessor decisionForFileInfo:OCMOCK_ANY
                                      targetProcess:&procExec
@@ -1396,7 +1228,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
                    ttyWriter:santa::TTYWriter::Create(true)
              policyProcessor:mockPolicyProcessor
          processControlBlock:targetProcessControl
-                 processTree:nullptr
+                 processTree:tree
          sandboxExpectations:std::make_shared<santa::SandboxExpectations>()
               timedRuleKills:nil
              believableClock:nil
@@ -1428,6 +1260,15 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
       dispatch_semaphore_wait(terminal, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
   // Every signal precedes the final action the semaphore waited for.
   XCTAssertFalse(signaledOtherProcess);
+  for (const auto& pending : pendingAnnotations) {
+    auto annotation = tree->GetAnnotation<CELAnnotator>(target);
+    bool present = annotation && *annotation && (*annotation)->Has(pending.name);
+    XCTAssertEqual(present, decision.decision == SNTEventStateAllowTransitive,
+                   @"only an allowed transitive hold publishes annotations");
+    XCTAssertEqual(tree->AnnotationExists(pending.name),
+                   decision.decision == SNTEventStateAllowTransitive,
+                   @"only an allowed transitive hold counts live annotations");
+  }
 
   XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
   [mockPolicyProcessor stopMocking];
@@ -1459,6 +1300,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   NSMutableArray<NSNumber*>* actions = [NSMutableArray array];
   NSMutableArray<NSNumber*>* logged = [NSMutableArray array];
   SNTCachedDecision* cd = HoldableDecision();
+  cd.pendingAnnotations = {{.name = "MARK", .fork = false, .exec = false}};
 
   XCTAssertTrue([self
       runTransitiveHoldWithCoordinator:coord
@@ -1596,6 +1438,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   NSMutableArray<NSNumber*>* actions = [NSMutableArray array];
   NSMutableArray<NSNumber*>* logged = [NSMutableArray array];
   SNTCachedDecision* cd = HoldableDecision();
+  cd.pendingAnnotations = {{.name = "MARK", .fork = false, .exec = false}};
 
   XCTAssertTrue([self runTransitiveHoldWithCoordinator:coord
                                                 waitMs:5000
@@ -1613,6 +1456,8 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   XCTAssertEqual(cd.decision, SNTEventStateBlockUnknown);
   XCTAssertEqualObjects(cd.decisionExtra,
                         @"Transitive rule created during exec hold does not apply");
+  XCTAssertTrue(cd.pendingAnnotations.empty(),
+                @"a denied transitive hold drops its staged annotations");
   XCTAssertEqual(logged.count, 1UL);
 }
 
@@ -1623,6 +1468,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   NSMutableArray<NSNumber*>* actions = [NSMutableArray array];
   NSMutableArray<NSNumber*>* logged = [NSMutableArray array];
   SNTCachedDecision* cd = HoldableDecision();
+  cd.pendingAnnotations = {{.name = "MARK", .fork = false, .exec = false}};
 
   id mockNotifierQueue = OCMClassMock([SNTNotificationQueue class]);
   OCMExpect([mockNotifierQueue addEvent:OCMOCK_ANY
@@ -1646,6 +1492,8 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   XCTAssertFalse(Recorded(control, santa::ProcessControl::Resume));
   XCTAssertEqualObjects(actions, (@[ @(SNTActionRespondHold), @(SNTActionHoldDenied) ]));
   XCTAssertEqualObjects(cd.decisionExtra, @"No transitive rule created before timeout");
+  XCTAssertTrue(cd.pendingAnnotations.empty(),
+                @"a denied transitive hold drops its staged annotations");
   XCTAssertEqual(logged.count, 1UL);
   [self checkMetricCounters:kBlockUnknown expected:@1];
 
@@ -3172,78 +3020,6 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
 
 #pragma mark Executable identity verification
 
-// Like validateExecEvent:messageSetup: but returns the decision the controller
-// posted, so tests can assert on its fields.
-- (SNTCachedDecision*)postedDecisionForExecEvent:(SNTAction)wantAction
-                                  cachedDecision:(SNTCachedDecision*)cachedDecision
-                                    messageSetup:(void (^)(es_message_t*))messageSetupBlock {
-  return [self postedDecisionForExecEvent:wantAction
-                               controller:self.sut
-                           cachedDecision:cachedDecision
-                             messageSetup:messageSetupBlock];
-}
-
-// Same, against controller.
-- (SNTCachedDecision*)postedDecisionForExecEvent:(SNTAction)wantAction
-                                      controller:(SNTExecutionController*)controller
-                                  cachedDecision:(SNTCachedDecision*)cachedDecision
-                                    messageSetup:(void (^)(es_message_t*))messageSetupBlock {
-  __block SNTCachedDecision* posted = nil;
-  __block BOOL didPost = NO;
-
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {
-                                             .st_dev = 12,
-                                             .st_ino = 34,
-                                         });
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  esMsg.event.exec.target = &procExec;
-
-  if (messageSetupBlock) {
-    messageSetupBlock(&esMsg);
-  }
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(std::vector<std::string>{}));
-
-  {
-    Message msg(mockESApi, &esMsg);
-    [controller validateExecEvent:msg
-                   cachedDecision:cachedDecision
-                       postAction:^bool(SNTAction gotAction, SNTCachedDecision* cd) {
-                         XCTAssertEqual(gotAction, wantAction);
-                         posted = cd;
-                         didPost = YES;
-                         return true;
-                       }];
-  }
-
-  // The action comparison above lives inside the block, so a controller that
-  // returns without posting would run none of it. Assert the block ran rather
-  // than that it produced a decision.
-  XCTAssertTrue(didPost, @"the controller returned without posting an action");
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-  return posted;
-}
-
-// Reports the file read for the target as not confirmed to be the file the
-// event described.
-- (void)stubUnconfirmedIdentity {
-  OCMStub([self.mockFileInfo identityVerification]).andReturn(SNTFileInfoIdentityMismatch);
-}
-
-// The on-disk signature reports the same signing identifier the kernel did, so
-// only the other conjuncts of the vendor comparison are under test.
-- (void)stubMatchingOnDiskSigningID {
-  OCMStub([self.mockCodesignChecker signingID]).andReturn(@(kExampleSigningID));
-}
-
 - (void)testUnconfirmedIdentityWithMatchingVendorIsAllowedWithoutCaching {
   [self stubUnconfirmedIdentity];
   [self stubMatchingOnDiskSigningID];
@@ -3852,20 +3628,6 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
 
 #pragma mark ExecutableIntegrityPolicy
 
-// The policy is read from the SNTConfigState captured at evaluation entry,
-// which mirrors the configurator, so stubbing the configurator sets it.
-- (void)stubExecutableIntegrityPolicy:(SNTExecutableIntegrityPolicy)policy {
-  OCMStub([self.mockConfigurator executableIntegrityPolicy]).andReturn(policy);
-}
-
-// Sets up a mismatch that the signing-vendor match cannot rescue: the kernel
-// reports no signing identifier, so the comparison can never match. This is the
-// residual the policy governs.
-- (void)stubUnrescuableMismatch {
-  [self stubUnconfirmedIdentity];
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-}
-
 // Replaces the shared SNTFileInfo mock with one whose initializer reports the
 // mismatch it established, so no SNTFileInfo exists for the evaluation. OCMock
 // applies the first matching stub, so the one -setUp installed has to go.
@@ -4153,43 +3915,6 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
 
 #pragma mark ExecutableIntegrityPolicy: flow-through
 
-// -stubUnrescuableMismatch plus an on-disk signed identity, which must never stand in for the
-// kernel's.
-- (void)stubUnrescuableMismatchWithOnDiskSigningID:(NSString*)onDiskSigningID
-                                      onDiskTeamID:(NSString*)onDiskTeamID {
-  [self stubUnconfirmedIdentity];
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-  OCMStub([self.mockCodesignChecker signingID]).andReturn(onDiskSigningID);
-  OCMStub([self.mockCodesignChecker teamID]).andReturn(onDiskTeamID);
-}
-
-// Builds a controller that shares self.sut's mocks and rule table but can hold
-// an execution safely: a notifier queue to hand the GUI reply block to, and a
-// process-control block that records instead of signalling the stub token's pid.
-- (SNTExecutionController*)makeHoldableControllerWithNotifierQueue:(id)notifierQueue
-                                                    processControl:
-                                                        (santa::ProcessControlBlock)processControl {
-  std::shared_ptr<santa::EntitlementsFilter> entitlementsFilter =
-      santa::EntitlementsFilter::Create(@[], @[]);
-  SNTPolicyProcessor* policyProcessor =
-      [[SNTPolicyProcessor alloc] initWithRuleTable:self.mockRuleDatabase
-                                 entitlementsFilter:entitlementsFilter];
-  return [[SNTExecutionController alloc] initWithRuleTable:self.mockRuleDatabase
-                                                eventTable:self.mockEventDatabase
-                                             notifierQueue:notifierQueue
-                                                syncdQueue:nil
-                                                    logger:^(Message esMsg) {
-                                                    }
-                                                 ttyWriter:santa::TTYWriter::Create(true)
-                                           policyProcessor:policyProcessor
-                                       processControlBlock:processControl
-                                               processTree:nullptr
-                                       sandboxExpectations:_sandboxExpectations
-                                            timedRuleKills:nil
-                                           believableClock:nil
-                                    pendingExecCoordinator:nullptr];
-}
-
 // Monitor, no rule: flows through to the mode's unknown decision.
 - (void)testUnconfirmedIdentityIsAllowedWithoutCachingUnderReport {
   OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeMonitor);
@@ -4302,8 +4027,8 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   XCTAssertTrue(reported.identityUnverified);
 }
 
-// Lockdown: Report does not punch a hole. The unknown content denies, as an
-// unknown -- not as a mismatch -- and with a plain deny rather than DenyOnce.
+// Lockdown under Report denies unknown content as BlockUnknown. The
+// unconfirmed identity makes the denial non-cacheable.
 - (void)testUnconfirmedIdentityIsDeniedAsUnknownInLockdownUnderReport {
   OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeLockdown);
   [self stubExecutableIntegrityPolicy:SNTExecutableIntegrityPolicyReport];
@@ -4312,7 +4037,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   __block SNTStoredExecutionEvent* reported = nil;
   [self expectStoredEventInto:&reported];
 
-  SNTCachedDecision* cd = [self postedDecisionForExecEvent:SNTActionRespondDeny
+  SNTCachedDecision* cd = [self postedDecisionForExecEvent:SNTActionRespondDenyOnce
                                             cachedDecision:nil
                                               messageSetup:^(es_message_t* msg) {
                                                 msg->event.exec.target->codesigning_flags =
@@ -4417,7 +4142,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   OCMStub([self.mockCodesignChecker platformBinary]).andReturn(YES);
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeSigningID;
   rule.celExpr = @"target.team_id == 'myteamid' && "
                  @"target.signing_id == 'myteamid:example.signing.id' && "
@@ -4447,7 +4172,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   OCMStub([self.mockCodesignChecker teamID]).andReturn(@"OTHERTEAMS");
 
   SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.type = SNTRuleTypeSigningID;
   rule.celExpr = @"target.team_id == 'myteamid' && "
                  @"target.signing_id == 'myteamid:example.signing.id' ? ALLOWLIST : BLOCKLIST";
@@ -4469,104 +4194,6 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
                     }];
 
   XCTAssertEqual(cd.decision, SNTEventStateAllowSigningID);
-}
-
-// A CELv2 rule that allows only when CEL sees the entitlement the on-disk
-// signature presents.
-- (SNTRule*)onDiskEntitlementCELRuleOfType:(SNTRuleType)type {
-  OCMStub([self.mockCodesignChecker entitlements]).andReturn(@{@"com.example.entitlement" : @YES});
-  SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
-  rule.type = type;
-  rule.celExpr = @"'com.example.entitlement' in target.entitlements ? ALLOWLIST : BLOCKLIST";
-  return rule;
-}
-
-// The file's entitlements would otherwise be paired with a team identity they
-// may not belong to.
-- (void)testCELIsNotGivenTheFileContentOfATeamSignedUnconfirmedIdentityUnderReport {
-  OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeMonitor);
-  [self stubExecutableIntegrityPolicy:SNTExecutableIntegrityPolicyReport];
-  [self stubUnrescuableMismatchWithOnDiskSigningID:@"other.signing.id" onDiskTeamID:@"OTHERTEAMS"];
-  [self stubRule:[self onDiskEntitlementCELRuleOfType:SNTRuleTypeSigningID]
-      forIdentifiers:{.binarySHA256 = @"a",
-                      .signingID = @"myteamid:example.signing.id",
-                      .teamID = @(kExampleTeamID)}];
-
-  SNTCachedDecision* cd = [self
-      postedDecisionForExecEvent:SNTActionRespondDeny
-                  cachedDecision:nil
-                    messageSetup:^(es_message_t* msg) {
-                      msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
-                      msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
-                    }];
-
-  XCTAssertEqual(cd.decision, SNTEventStateBlockSigningID);
-}
-
-// Platform status is an identity too: the file's entitlements must not be
-// paired with it.
-- (void)testCELIsNotGivenTheFileContentOfAPlatformUnconfirmedIdentityUnderReport {
-  OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeMonitor);
-  [self stubExecutableIntegrityPolicy:SNTExecutableIntegrityPolicyReport];
-  [self stubUnrescuableMismatchWithOnDiskSigningID:@"other.signing.id" onDiskTeamID:nil];
-  [self stubRule:[self onDiskEntitlementCELRuleOfType:SNTRuleTypeSigningID]
-      forIdentifiers:{.binarySHA256 = @"a", .signingID = @"platform:example.signing.id"}];
-
-  SNTCachedDecision* cd = [self postedDecisionForExecEvent:SNTActionRespondDeny
-                                            cachedDecision:nil
-                                              messageSetup:^(es_message_t* msg) {
-                                                msg->event.exec.target->is_platform_binary = true;
-                                                msg->event.exec.target->signing_id =
-                                                    MakeESStringToken(kExampleSigningID);
-                                              }];
-
-  XCTAssertEqual(cd.decision, SNTEventStateBlockSigningID);
-}
-
-// An ad hoc image gives CEL no identity to pair the file's entitlements with,
-// so they are given as read.
-- (void)testCELIsGivenTheFileContentOfAnAdhocUnconfirmedIdentityUnderReport {
-  OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeMonitor);
-  [self stubExecutableIntegrityPolicy:SNTExecutableIntegrityPolicyReport];
-  [self stubUnrescuableMismatchWithOnDiskSigningID:@"other.signing.id" onDiskTeamID:@"OTHERTEAMS"];
-  [self stubRule:[self onDiskEntitlementCELRuleOfType:SNTRuleTypeBinary]
-      forIdentifiers:{.binarySHA256 = @"a"}];
-
-  SNTCachedDecision* cd = [self
-      postedDecisionForExecEvent:SNTActionRespondAllowNoCache
-                  cachedDecision:nil
-                    messageSetup:^(es_message_t* msg) {
-                      msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_ADHOC;
-                      msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
-                    }];
-
-  XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-  XCTAssertTrue(cd.identityMismatched);
-}
-
-// The vendor match establishes that the file presents the kernel's identity, so
-// its entitlements are given as read.
-- (void)testCELIsGivenTheFileContentOfAVendorMatchedIdentity {
-  [self stubUnconfirmedIdentity];
-  [self stubMatchingOnDiskSigningID];
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-  OCMStub([self.mockCodesignChecker teamID]).andReturn(@(kExampleTeamID));
-  [self stubRule:[self onDiskEntitlementCELRuleOfType:SNTRuleTypeSigningID]
-      forIdentifiers:{.binarySHA256 = @"a",
-                      .signingID = @"myteamid:example.signing.id",
-                      .teamID = @(kExampleTeamID)}];
-
-  SNTCachedDecision* cd = [self
-      postedDecisionForExecEvent:SNTActionRespondAllowNoCache
-                  cachedDecision:nil
-                    messageSetup:^(es_message_t* msg) {
-                      msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
-                      msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
-                    }];
-
-  XCTAssertEqual(cd.decision, SNTEventStateAllowSigningID);
-  XCTAssertTrue(cd.identityVendorMatched);
 }
 
 // A rule-matched allow under Ignore is left to the upload settings, which
@@ -4639,7 +4266,7 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   __block SNTStoredExecutionEvent* reported = nil;
   [self expectStoredEventInto:&reported];
 
-  SNTCachedDecision* cd = [self postedDecisionForExecEvent:SNTActionRespondDeny
+  SNTCachedDecision* cd = [self postedDecisionForExecEvent:SNTActionRespondDenyOnce
                                             cachedDecision:nil
                                               messageSetup:^(es_message_t* msg) {
                                                 msg->event.exec.target->codesigning_flags =
@@ -4981,398 +4608,6 @@ static std::shared_ptr<santa::PendingExecCoordinator> ActiveCoordinator() {
   XCTAssertEqualObjects(cd.decisionExtra,
                         @"Executable identity could not be confirmed; Sandbox profile "
                         @"requires a confirmed executable identity");
-}
-
-// Monitor/Report controller that holds on a CEL TouchID rule for hash "a". Reply blocks go to
-// replySink.
-- (SNTExecutionController*)
-    makeCELTouchIDControllerWithCooldownMinutes:(NSUInteger)cooldownMinutes
-                                      replySink:(void (^)(NotificationReplyBlock))replySink
-                                  notifierQueue:(id __strong*)outQueue {
-  return [self makeCELTouchIDControllerWithCooldownMinutes:cooldownMinutes
-                                                 replySink:replySink
-                                             notifierQueue:outQueue
-                                            processControl:^bool(audit_token_t token,
-                                                                 santa::ProcessControl control) {
-                                              return true;
-                                            }];
-}
-
-- (SNTExecutionController*)
-    makeCELTouchIDControllerWithCooldownMinutes:(NSUInteger)cooldownMinutes
-                                      replySink:(void (^)(NotificationReplyBlock))replySink
-                                  notifierQueue:(id __strong*)outQueue
-                                 processControl:(santa::ProcessControlBlock)processControl {
-  SNTRule* rule = [[SNTRule alloc] init];
-  rule.state = SNTRuleStateCELv2;
-  rule.type = SNTRuleTypeBinary;
-  rule.celExpr =
-      [NSString stringWithFormat:@"require_touchid_with_cooldown_minutes(%lu)", cooldownMinutes];
-  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
-
-  return [self makeMonitorHoldControllerWithReplySink:replySink
-                                        notifierQueue:outQueue
-                                       processControl:processControl];
-}
-
-// Monitor/Report controller whose prompts go to replySink. The caller stubs the rules.
-- (SNTExecutionController*)
-    makeMonitorHoldControllerWithReplySink:(void (^)(NotificationReplyBlock))replySink
-                             notifierQueue:(id __strong*)outQueue
-                            processControl:(santa::ProcessControlBlock)processControl {
-  OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeMonitor);
-  [self stubExecutableIntegrityPolicy:SNTExecutableIntegrityPolicyReport];
-
-  id mockNotifierQueue = OCMClassMock([SNTNotificationQueue class]);
-  OCMStub([mockNotifierQueue addEvent:OCMOCK_ANY
-                    withCustomMessage:OCMOCK_ANY
-                            customURL:OCMOCK_ANY
-                eventDetailButtonText:OCMOCK_ANY
-                          configState:OCMOCK_ANY
-                             andReply:OCMOCK_ANY])
-      .andDo(^(NSInvocation* invocation) {
-        __unsafe_unretained NotificationReplyBlock block;
-        [invocation getArgument:&block atIndex:7];
-        replySink([block copy]);
-      });
-  *outQueue = mockNotifierQueue;
-
-  return [self makeHoldableControllerWithNotifierQueue:mockNotifierQueue
-                                        processControl:processControl];
-}
-
-// Runs a TouchID hold whose suspend fails, then answers the prompt with
-// `approve`, returning the process controls the controller used.
-- (NSMutableArray<NSNumber*>*)runTouchIDHoldWithFailedSuspendAndApprove:(BOOL)approve {
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-
-  NSMutableArray<NSNumber*>* control = [NSMutableArray array];
-  __block NotificationReplyBlock capturedReplyBlock = nil;
-  id mockNotifierQueue = nil;
-  SNTExecutionController* controller =
-      [self makeCELTouchIDControllerWithCooldownMinutes:0
-                                              replySink:^(NotificationReplyBlock block) {
-                                                capturedReplyBlock = block;
-                                              }
-                                          notifierQueue:&mockNotifierQueue
-                                         processControl:RecordingProcessControl(control, false)];
-
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  esMsg.event.exec.target = &procExec;
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(std::vector<std::string>{}));
-
-  SNTCachedDecision* held = nil;
-  NSArray<NSNumber*>* actions = [self runExecMessage:&esMsg
-                                        onController:controller
-                                           mockESApi:mockESApi
-                                            decision:&held];
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertTrue(held.holdAndAsk);
-
-  // The prompt is still shown: approving it records the approval for later runs.
-  XCTAssertNotNil(capturedReplyBlock, @"the prompt was never shown");
-  capturedReplyBlock(approve);
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-  [mockNotifierQueue stopMocking];
-  return control;
-}
-
-// A hold that could not stop the process killed it, and the pid may since
-// belong to another process, so approving the prompt resumes nothing.
-- (void)testTouchIDApprovalAfterFailedSuspendSignalsNothing {
-  NSMutableArray<NSNumber*>* control = [self runTouchIDHoldWithFailedSuspendAndApprove:YES];
-  XCTAssertEqualObjects(control, @[ @((int)santa::ProcessControl::Suspend) ]);
-}
-
-// Likewise, denying the prompt kills nothing.
-- (void)testTouchIDDenialAfterFailedSuspendSignalsNothing {
-  NSMutableArray<NSNumber*>* control = [self runTouchIDHoldWithFailedSuspendAndApprove:NO];
-  XCTAssertEqualObjects(control, @[ @((int)santa::ProcessControl::Suspend) ]);
-}
-
-// Runs one execution of `esMsg` through `controller`, returning the posted
-// actions and storing the posted decision in `outDecision`. `esMsg` stays the
-// caller's: an execution the controller holds keeps a pointer to it, so it has
-// to outlive the controller rather than live in this frame.
-- (NSArray<NSNumber*>*)runExecMessage:(es_message_t*)esMsg
-                         onController:(SNTExecutionController*)controller
-                            mockESApi:(std::shared_ptr<MockEndpointSecurityAPI>)mockESApi
-                             decision:(SNTCachedDecision* __strong*)outDecision {
-  mockESApi->SetExpectationsRetainReleaseMessage();
-
-  NSMutableArray<NSNumber*>* actions = [NSMutableArray array];
-  {
-    Message msg(mockESApi, esMsg);
-    [controller validateExecEvent:msg
-                   cachedDecision:nil
-                       postAction:^bool(SNTAction action, SNTCachedDecision* cd) {
-                         [actions addObject:@(action)];
-                         *outDecision = cd;
-                         return true;
-                       }];
-  }
-  return actions;
-}
-
-// The other permitted prompt producer: a CEL rule returning REQUIRE_TOUCHID
-// on a flow-through evaluation. The prompt is allowed, but approving it must not
-// write the cooldown cache: the cooldown key must describe a confirmed image.
-- (void)testCELTouchIDApprovalOfAnUnconfirmedReadIsNotCached {
-  [self stubUnrescuableMismatch];
-
-  __block NotificationReplyBlock capturedReplyBlock = nil;
-  id mockNotifierQueue = nil;
-  SNTExecutionController* controller =
-      [self makeCELTouchIDControllerWithCooldownMinutes:5
-                                              replySink:^(NotificationReplyBlock block) {
-                                                capturedReplyBlock = block;
-                                              }
-                                          notifierQueue:&mockNotifierQueue];
-
-  // Fixed vnode, so repeated runs hit the same cache entries.
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  esMsg.event.exec.target = &procExec;
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(std::vector<std::string>{}));
-
-  SNTCachedDecision* held = nil;
-  NSArray<NSNumber*>* actions = [self runExecMessage:&esMsg
-                                        onController:controller
-                                           mockESApi:mockESApi
-                                            decision:&held];
-
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertTrue(held.holdAndAsk);
-  XCTAssertTrue(held.identityMismatched);
-  XCTAssertEqualObjects(held.authCooldownMinutes, @5);
-
-  XCTAssertNotNil(capturedReplyBlock, @"the prompt was never shown");
-  capturedReplyBlock(YES);
-  XCTAssertEqualObjects(held.decisionExtra, @"TouchID Approved");
-
-  SNTCachedDecision* second = nil;
-  actions = [self runExecMessage:&esMsg
-                    onController:controller
-                       mockESApi:mockESApi
-                        decision:&second];
-
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertTrue(second.holdAndAsk);
-  XCTAssertNotEqualObjects(second.decisionExtra, @"TouchID Cached");
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-  [mockNotifierQueue stopMocking];
-}
-
-// An unconfirmed read must not reuse a cooldown approval given for the hash it read.
-- (void)testCELTouchIDCooldownIsNotConsultedForAnUnconfirmedRead {
-  // Both executions read the same on-disk content; only whether Santa can
-  // confirm it is the image the kernel loaded changes between them.
-  __block SNTFileInfoIdentityVerification verification = SNTFileInfoIdentityVerified;
-  OCMStub([self.mockFileInfo identityVerification]).andDo(^(NSInvocation* inv) {
-    [inv setReturnValue:&verification];
-  });
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-
-  __block NotificationReplyBlock capturedReplyBlock = nil;
-  id mockNotifierQueue = nil;
-  SNTExecutionController* controller =
-      [self makeCELTouchIDControllerWithCooldownMinutes:60
-                                              replySink:^(NotificationReplyBlock block) {
-                                                capturedReplyBlock = block;
-                                              }
-                                          notifierQueue:&mockNotifierQueue];
-
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  esMsg.event.exec.target = &procExec;
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(std::vector<std::string>{}));
-
-  // A confirmed read of the same file approves and warms the cooldown entry.
-  SNTCachedDecision* first = nil;
-  NSArray<NSNumber*>* actions = [self runExecMessage:&esMsg
-                                        onController:controller
-                                           mockESApi:mockESApi
-                                            decision:&first];
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertFalse(first.identityMismatched);
-  XCTAssertNotNil(capturedReplyBlock, @"the prompt was never shown");
-  capturedReplyBlock(YES);
-  XCTAssertEqualObjects(first.decisionExtra, @"TouchID Approved");
-
-  // Now the same path is read but Santa cannot confirm it is what ran. The warm
-  // entry for this hash must not apply: the execution still prompts.
-  verification = SNTFileInfoIdentityMismatch;
-  capturedReplyBlock = nil;
-  SNTCachedDecision* second = nil;
-  actions = [self runExecMessage:&esMsg
-                    onController:controller
-                       mockESApi:mockESApi
-                        decision:&second];
-
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertTrue(second.identityMismatched);
-  XCTAssertTrue(second.holdAndAsk);
-  XCTAssertNotEqualObjects(second.decisionExtra, @"TouchID Cached");
-  XCTAssertEqual(second.decision & SNTEventStateAllow, 0ULL);
-  XCTAssertNotNil(capturedReplyBlock, @"the unconfirmed read was waved through without a prompt");
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-  [mockNotifierQueue stopMocking];
-}
-
-// Runs `first` and approves its prompt, then runs `second`, which must prompt for
-// itself. `replies` collects the controller's prompts in order.
-- (void)approveExec:(es_message_t*)first
-    thenExpectPromptForExec:(es_message_t*)second
-               onController:(SNTExecutionController*)controller
-                    replies:(NSMutableArray<NotificationReplyBlock>*)replies {
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  EXPECT_CALL(*mockESApi, ExecArgs).WillRepeatedly(testing::Return(std::vector<std::string>{}));
-
-  SNTCachedDecision* approved = nil;
-  NSArray<NSNumber*>* actions = [self runExecMessage:first
-                                        onController:controller
-                                           mockESApi:mockESApi
-                                            decision:&approved];
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold));
-  XCTAssertEqual(replies.count, 1UL, @"the first execution was never prompted");
-  if (replies.count != 1) return;
-  NotificationReplyBlock approve = replies.firstObject;
-  approve(YES);
-  XCTAssertEqualObjects(approved.decisionExtra, @"TouchID Approved");
-
-  SNTCachedDecision* held = nil;
-  actions = [self runExecMessage:second onController:controller mockESApi:mockESApi decision:&held];
-  XCTAssertEqualObjects(actions.firstObject, @(SNTActionRespondHold), @"decision extra: %@",
-                        held.decisionExtra);
-  XCTAssertTrue(held.holdAndAsk);
-  XCTAssertEqual(replies.count, 2UL, @"the second execution was never prompted");
-
-  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
-}
-
-// A cooldown approval applies to the slice it was given for.
-- (void)testCooldownApprovalAppliesToTheSliceItWasGivenFor {
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-
-  auto celRule = [](NSString* expr) {
-    SNTRule* rule = [[SNTRule alloc] init];
-    rule.state = SNTRuleStateCELv2;
-    rule.type = SNTRuleTypeSigningID;
-    rule.celExpr = expr;
-    return rule;
-  };
-  NSDictionary<NSString*, SNTRule*>* rules = @{
-    @"myteamid:com.example.viewer" : celRule(@"require_touchid_with_cooldown_minutes(60)"),
-    @"myteamid:com.example.admin" : celRule(@"require_touchid_with_cooldown_minutes(5)"),
-  };
-  OCMStub([self.mockRuleDatabase executionRuleForIdentifiers:{} useCache:YES])
-      .ignoringNonObjectArgs()
-      .andDo(^(NSInvocation* inv) {
-        struct RuleIdentifiers ids = {};
-        [inv getArgument:&ids atIndex:2];
-        __unsafe_unretained SNTRule* rule = ids.signingID ? rules[ids.signingID] : nil;
-        [inv setReturnValue:&rule];
-      });
-
-  NSMutableArray<NotificationReplyBlock>* replies = [NSMutableArray array];
-  id mockNotifierQueue = nil;
-  SNTExecutionController* controller = [self
-      makeMonitorHoldControllerWithReplySink:^(NotificationReplyBlock block) {
-        [replies addObject:block];
-      }
-      notifierQueue:&mockNotifierQueue
-      processControl:^bool(audit_token_t token, santa::ProcessControl control) {
-        return true;
-      }];
-
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
-
-  es_process_t armProc = MakeESProcess(&fileExec);
-  armProc.is_platform_binary = false;
-  armProc.codesigning_flags = CS_SIGNED | CS_VALID;
-  armProc.team_id = MakeESStringToken(kExampleTeamID);
-  armProc.signing_id = MakeESStringToken("com.example.viewer");
-  es_message_t armMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  armMsg.event.exec.target = &armProc;
-  armMsg.event.exec.image_cputype = CPU_TYPE_ARM64;
-
-  es_process_t x86Proc = MakeESProcess(&fileExec);
-  x86Proc.is_platform_binary = false;
-  x86Proc.codesigning_flags = CS_SIGNED | CS_VALID;
-  x86Proc.team_id = MakeESStringToken(kExampleTeamID);
-  x86Proc.signing_id = MakeESStringToken("com.example.admin");
-  es_message_t x86Msg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  x86Msg.event.exec.target = &x86Proc;
-  x86Msg.event.exec.image_cputype = CPU_TYPE_X86_64;
-
-  [self approveExec:&armMsg
-      thenExpectPromptForExec:&x86Msg
-                 onController:controller
-                      replies:replies];
-
-  [mockNotifierQueue stopMocking];
-}
-
-// The same, for slices with no signing identity.
-- (void)testCooldownApprovalAppliesToTheAdhocSliceItWasGivenFor {
-  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
-
-  NSMutableArray<NotificationReplyBlock>* replies = [NSMutableArray array];
-  id mockNotifierQueue = nil;
-  SNTExecutionController* controller =
-      [self makeCELTouchIDControllerWithCooldownMinutes:60
-                                              replySink:^(NotificationReplyBlock block) {
-                                                [replies addObject:block];
-                                              }
-                                          notifierQueue:&mockNotifierQueue];
-
-  es_file_t file = MakeESFile("foo");
-  es_process_t proc = MakeESProcess(&file);
-  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
-  es_process_t procExec = MakeESProcess(&fileExec);
-  procExec.is_platform_binary = false;
-  procExec.codesigning_flags = CS_SIGNED | CS_VALID | CS_ADHOC;
-
-  es_message_t armMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  armMsg.event.exec.target = &procExec;
-  armMsg.event.exec.image_cputype = CPU_TYPE_ARM64;
-  es_message_t x86Msg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-  x86Msg.event.exec.target = &procExec;
-  x86Msg.event.exec.image_cputype = CPU_TYPE_X86_64;
-
-  [self approveExec:&armMsg
-      thenExpectPromptForExec:&x86Msg
-                 onController:controller
-                      replies:replies];
-
-  [mockNotifierQueue stopMocking];
 }
 
 #pragma mark Early-denial ordering

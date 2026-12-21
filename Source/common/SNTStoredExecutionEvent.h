@@ -123,6 +123,14 @@
 /// views (SNTBinaryMessageWindowView) read this rather than re-deriving it.
 @property(readonly) BOOL contentAttributesUnverified;
 
+/// fileBundleName, or nil when it is empty or contentAttributesUnverified is set.
+@property(readonly, nullable) NSString* verifiedBundleName;
+
+/// The name to show for the executed file: verifiedBundleName, else the last component of
+/// filePath. The bundle name is chosen by the developer, so it must not be used to identify an
+/// app.
+@property(readonly, nullable) NSString* applicationName;
+
 /// The decision depends on the user approving execution.
 @property BOOL holdAndAsk;
 

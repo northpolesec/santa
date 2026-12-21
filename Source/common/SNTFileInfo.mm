@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 #import "Source/common/AccountLookup.h"
 #import "Source/common/CertificateHelpers.h"
@@ -42,6 +43,45 @@
 // kernel; do not lower.
 static const uint32_t kMaxFatArchCount =
     (16 * 1024 - sizeof(struct fat_header)) / sizeof(struct fat_arch);
+
+// Upper bound on the size of the load-command region read from a Mach-O header. The
+// largest region in real binaries is a few tens of KiB.
+static const uint32_t kMaxLoadCommandsSize = 1024 * 1024;
+
+// Returns the range, relative to the start of the slice, of the first __info_plist section in the
+// first segment whose name starts with __TEXT in a load-command region. The scan stops at that
+// segment: the commands up to it and its section table must fit inside the region, or it returns
+// no range. Commands after it are not checked.
+template <typename Segment, typename Section>
+static std::optional<NSRange> InfoPlistRange(NSData* region, uint32_t ncmds, uint32_t segmentCmd) {
+  const uint8_t* cmd = (const uint8_t*)region.bytes;
+  size_t remaining = region.length;
+  for (uint32_t i = 0; i < ncmds; ++i) {
+    struct load_command lc;
+    if (remaining < sizeof(lc)) return std::nullopt;
+    memcpy(&lc, cmd, sizeof(lc));
+    if (lc.cmdsize < sizeof(lc) || lc.cmdsize > remaining) return std::nullopt;
+
+    Segment seg;
+    if (lc.cmd == segmentCmd && lc.cmdsize >= sizeof(seg)) {
+      memcpy(&seg, cmd, sizeof(seg));
+      if (memcmp(seg.segname, "__TEXT", 6) == 0) {
+        if (seg.nsects > (lc.cmdsize - sizeof(seg)) / sizeof(Section)) return std::nullopt;
+        for (uint32_t j = 0; j < seg.nsects; ++j) {
+          Section sect;
+          memcpy(&sect, cmd + sizeof(seg) + j * sizeof(sect), sizeof(sect));
+          if (memcmp(sect.sectname, "__info_plist", 12) == 0 && sect.size < 2000000) {
+            return NSMakeRange(sect.offset, sect.size);
+          }
+        }
+        return std::nullopt;
+      }
+    }
+    cmd += lc.cmdsize;
+    remaining -= lc.cmdsize;
+  }
+  return std::nullopt;
+}
 
 // Simple class to hold the data of a mach_header and the offset within the file
 // in which that header was found.
@@ -700,7 +740,11 @@ static BOOL IsAllowedAncestorExtension(NSString* ext) {
           int cputype = OSSwapBigToHostInt(fat_arch[i].cputype);
           int cpusubtype = OSSwapBigToHostInt(fat_arch[i].cpusubtype);
 
-          range = NSMakeRange(offset, size);
+          // The whole slice must lie within the file, but only its header is read.
+          if (size < sizeof(struct mach_header) || (uint64_t)offset + size > self.fileSize) {
+            continue;
+          }
+          range = NSMakeRange(offset, sizeof(struct mach_header));
           NSData* machHeader = [self parseSingleMachHeader:[self safeSubdataWithRange:range]];
           if (machHeader) {
             NSString* key = [self nameForCPUType:cputype cpuSubType:cpusubtype];
@@ -757,84 +801,30 @@ static BOOL IsAllowedAncestorExtension(NSString* ext) {
 
   struct mach_header* mh = (struct mach_header*)mhwo.data.bytes;
   if (mh->filetype != MH_EXECUTE) return self.infoDict;
+  if (mh->sizeofcmds > kMaxLoadCommandsSize) return nil;
   BOOL is64 = (mh->magic == MH_MAGIC_64 || mh->magic == MH_CIGAM_64);
-  uint32_t ncmds = mh->ncmds;
-  uint32_t nsects = 0;
-  uint64_t offset = mhwo.offset;
 
-  uint32_t sz_header = is64 ? sizeof(struct mach_header_64) : sizeof(struct mach_header);
-  uint32_t sz_segment = is64 ? sizeof(struct segment_command_64) : sizeof(struct segment_command);
-  uint32_t sz_section = is64 ? sizeof(struct section_64) : sizeof(struct section);
+  size_t sz_header = is64 ? sizeof(struct mach_header_64) : sizeof(struct mach_header);
+  NSData* region = [self safeSubdataWithRange:NSMakeRange(mhwo.offset + sz_header, mh->sizeofcmds)];
+  if (!region) return nil;
+  std::optional<NSRange> range =
+      is64 ? InfoPlistRange<struct segment_command_64, struct section_64>(region, mh->ncmds,
+                                                                          LC_SEGMENT_64)
+           : InfoPlistRange<struct segment_command, struct section>(region, mh->ncmds, LC_SEGMENT);
+  if (!range) return nil;
 
-  offset += sz_header;
-
-  // Loop through the load commands looking for the segment named __TEXT
-  for (uint32_t i = 0; i < ncmds; ++i) {
-    NSData* cmdData = [self safeSubdataWithRange:NSMakeRange(offset, sz_segment)];
-    if (!cmdData) return nil;
-
-    if (((struct load_command*)[cmdData bytes])->cmdsize < sizeof(struct load_command)) {
-      return nil;
-    }
-
-    if (is64) {
-      struct segment_command_64* lc = (struct segment_command_64*)[cmdData bytes];
-      if (lc->cmd == LC_SEGMENT_64 && memcmp(lc->segname, "__TEXT", 6) == 0) {
-        nsects = lc->nsects;
-        offset += sz_segment;
-        break;
-      }
-      offset += lc->cmdsize;
-    } else {
-      struct segment_command* lc = (struct segment_command*)[cmdData bytes];
-      if (lc->cmd == LC_SEGMENT && memcmp(lc->segname, "__TEXT", 6) == 0) {
-        nsects = lc->nsects;
-        offset += sz_segment;
-        break;
-      }
-      offset += lc->cmdsize;
-    }
-  }
-
-  // Loop through the sections in the __TEXT segment looking for an __info_plist section.
-  for (uint32_t i = 0; i < nsects; ++i) {
-    NSData* sectData = [self safeSubdataWithRange:NSMakeRange(offset, sz_section)];
-    if (!sectData) return nil;
-    uint64_t sectoffset, sectsize = 0;
-    BOOL found = NO;
-    if (is64) {
-      struct section_64* sect = (struct section_64*)[sectData bytes];
-      if (sect && memcmp(sect->sectname, "__info_plist", 12) == 0 && sect->size < 2000000) {
-        sectoffset = sect->offset;
-        sectsize = sect->size;
-        found = YES;
-      }
-    } else {
-      struct section* sect = (struct section*)[sectData bytes];
-      if (sect && memcmp(sect->sectname, "__info_plist", 12) == 0 && sect->size < 2000000) {
-        sectoffset = sect->offset;
-        sectsize = sect->size;
-        found = YES;
-      }
-    }
-
-    if (found) {
-      NSData* plistData =
-          [self safeSubdataWithRange:NSMakeRange(mhwo.offset + sectoffset, sectsize)];
-      if (!plistData) return nil;
-      // The property-list root of an embedded __info_plist section is arbitrary content and may
-      // deserialize to any type (array, string, number, ...), not just a dictionary. Only return
-      // it when it actually is a dictionary; otherwise treat the section as absent so callers
-      // never send dictionary selectors to a non-dictionary.
-      id plist = [NSPropertyListSerialization propertyListWithData:plistData
-                                                           options:NSPropertyListImmutable
-                                                            format:NULL
-                                                             error:NULL];
-      if ([plist isKindOfClass:[NSDictionary class]]) return plist;
-    }
-    offset += sz_section;
-  }
-  return nil;
+  NSData* plistData =
+      [self safeSubdataWithRange:NSMakeRange(mhwo.offset + range->location, range->length)];
+  if (!plistData) return nil;
+  // The property-list root of an embedded __info_plist section is arbitrary content and may
+  // deserialize to any type (array, string, number, ...), not just a dictionary. Only return
+  // it when it actually is a dictionary; otherwise treat the section as absent so callers
+  // never send dictionary selectors to a non-dictionary.
+  id plist = [NSPropertyListSerialization propertyListWithData:plistData
+                                                       options:NSPropertyListImmutable
+                                                        format:NULL
+                                                         error:NULL];
+  return [plist isKindOfClass:[NSDictionary class]] ? plist : nil;
 }
 
 ///

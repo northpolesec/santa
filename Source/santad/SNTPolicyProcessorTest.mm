@@ -21,8 +21,6 @@
 #import <OCMock/OCMock.h>
 #import <XCTest/XCTest.h>
 
-#include <atomic>
-#include <thread>
 #include <vector>
 
 #import "Source/common/SNTCELFallbackRule.h"
@@ -35,17 +33,14 @@
 #import "Source/common/SNTRuleIdentifiers.h"
 #import "Source/common/TestUtils.h"
 #import "Source/common/cel/Activation.h"
+#include "Source/common/cel/CELV1.h"
+#include "Source/santad/CELv2Engine.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/EntitlementsFilter.h"
 
 #include "cel/v1.pb.h"
 
 extern struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd);
-
-// The server-assigned id of the rule whose timed kill is asserted on below. A
-// rule with id zero would make the assertion that the decision carries the
-// deciding rule's id vacuous.
-static const int64_t kDecidingRuleID = 48213;
 
 @interface SNTPolicyProcessor (Testing)
 @property SNTConfigurator* configurator;
@@ -57,11 +52,11 @@ static const int64_t kDecidingRuleID = 48213;
 - (NSString*)fileIsScopeBlocked:(SNTFileInfo*)fi imageCPUType:(cpu_type_t)imageCPUType;
 @end
 
-BOOL CompareMaybeNilStrings(NSString* s1, NSString* s2) {
+static BOOL CompareMaybeNilStrings(NSString* s1, NSString* s2) {
   return (!s1 && !s2) || [s1 isEqualToString:s2];
 }
 
-BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r2) {
+static BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r2) {
   BOOL res = CompareMaybeNilStrings(r1.cdhash, r2.cdhash);
   XCTAssertTrue(res, "cdhash mismatch: got: %@, want: %@", r1.cdhash, r2.cdhash);
 
@@ -1370,53 +1365,37 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 - (void)testCELDecisions {
   ActivationCallbackBlock activation =
-      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
-    auto makeActivation =
-        [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
-      using ExecutableFileT = typename santa::cel::CELProtoTraits<IsV2>::ExecutableFileT;
-      using AncestorT = typename santa::cel::CELProtoTraits<IsV2>::AncestorT;
-      using FileDescriptorT = typename santa::cel::CELProtoTraits<IsV2>::FileDescriptorT;
-      auto ef = std::make_unique<ExecutableFileT>();
-      ef->mutable_signing_time()->set_seconds(1717987200);
-      ef->mutable_secure_signing_time()->set_seconds(1717987200);
-
-      return std::make_unique<santa::cel::Activation<IsV2>>(
-          std::move(ef),
-          ^std::vector<std::string>() {
-            return std::vector<std::string>{"arg1", "arg2"};
-          },
-          ^std::map<std::string, std::string>() {
-            return std::map<std::string, std::string>{{"ENV_VARIABLE1", "value1"},
-                                                      {"OTHER_ENV_VAR", "value2"}};
-          },
-          ^uid_t() {
-            return 0;
-          },
-          ^std::string() {
-            return "/";
-          },
-          ^std::string() {
-            return "/usr/bin/test";
-          },
-          ^std::vector<AncestorT>() {
-            return {};
-          },
-          ^std::vector<FileDescriptorT>() {
-            return {};
-          });
-    };
-
-    if (useV2) {
-      return makeActivation.operator()<true>();
-    } else {
-      return makeActivation.operator()<false>();
-    }
+      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool) {
+    auto ef = std::make_unique<santa::cel::CELV1::ExecutableFileT>();
+    ef->mutable_signing_time()->set_seconds(1717987200);
+    ef->mutable_secure_signing_time()->set_seconds(1717987200);
+    return std::make_unique<santa::cel::Activation<santa::cel::CELV1>>(
+        std::move(ef),
+        ^std::vector<std::string>() {
+          return std::vector<std::string>{"arg1", "arg2"};
+        },
+        ^std::map<std::string, std::string>() {
+          return std::map<std::string, std::string>{{"ENV_VARIABLE1", "value1"},
+                                                    {"OTHER_ENV_VAR", "value2"}};
+        },
+        ^std::map<std::string, std::vector<std::string>>() {
+          return {};
+        },
+        ^uid_t() {
+          return 0;
+        },
+        ^std::string() {
+          return "/";
+        },
+        ^std::string() {
+          return "/usr/bin/test";
+        });
   };
 
-  SNTRule* (^createCELRule)(NSString*, BOOL) = ^SNTRule*(NSString* celExpr, BOOL v2) {
+  SNTRule* (^createCELRule)(NSString*) = ^SNTRule*(NSString* celExpr) {
     return [[SNTRule alloc]
            initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-                        state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
+                        state:SNTRuleStateCEL
                          type:SNTRuleTypeBinary
                     customMsg:nil
                     customURL:nil
@@ -1429,7 +1408,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
                         error:NULL];
   };
   {
-    SNTRule* r = createCELRule(@"target.signing_time > timestamp(1717987100)", true);
+    SNTRule* r = createCELRule(@"target.signing_time > timestamp(1717987100)");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1443,7 +1422,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertTrue(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"target.signing_time < timestamp(1717987100)", false);
+    SNTRule* r = createCELRule(@"target.signing_time < timestamp(1717987100)");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1457,7 +1436,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertTrue(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"'arg1' in args", false);
+    SNTRule* r = createCELRule(@"'arg1' in args");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1471,7 +1450,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"has(envs.ENV_VARIABLE1)", false);
+    SNTRule* r = createCELRule(@"has(envs.ENV_VARIABLE1)");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1485,7 +1464,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"'--inspect' in args ? ALLOWLIST : SILENT_BLOCKLIST", false);
+    SNTRule* r = createCELRule(@"'--inspect' in args ? ALLOWLIST : SILENT_BLOCKLIST");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1499,7 +1478,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"euid != 0", true);
+    SNTRule* r = createCELRule(@"euid != 0");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1513,7 +1492,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"cwd != '/Users/foo'", false);
+    SNTRule* r = createCELRule(@"cwd != '/Users/foo'");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
@@ -1527,23 +1506,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule* r = createCELRule(@"euid == 0 ? REQUIRE_TOUCHID : ALLOWLIST", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
-    XCTAssertTrue(cd.holdAndAsk);
-    XCTAssertFalse(cd.silentBlockGUI);
-    XCTAssertFalse(cd.silentBlockTTY);
-    XCTAssertFalse(cd.cacheable);
-  }
-  for (BOOL v2 : {NO, YES}) {
     // Evaluation errors are not cacheable.
-    SNTRule* r = createCELRule(@"int(args[0]) == 1", v2);
+    SNTRule* r = createCELRule(@"int(args[0]) == 1");
     SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     XCTAssertFalse([self.processor decision:cd
@@ -1554,25 +1518,21 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    // CELv2 expression returning SEATBELT: rule starts at the block state for
-    // its rule type, with cd.seatbeltRequired set so the execution controller
-    // can enforce the expectation; non-cacheable because santactl registers
-    // a fresh expectation per exec.
-    SNTRule* r = createCELRule(@"SEATBELT", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
-    XCTAssertTrue(cd.seatbeltRequired);
-    XCTAssertFalse(cd.cacheable);
+    SNTRule* r = createCELRule(@"0");
+    for (BOOL failClosed : {NO, YES}) {
+      SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+      cd.sha256 = r.identifier;
+      XCTAssertEqual([self.processor decision:cd
+                                          forRule:r
+                              withTransitiveRules:YES
+                                       failClosed:failClosed
+                         andCELActivationCallback:activation],
+                     failClosed);
+      XCTAssertEqual(cd.decision, failClosed ? SNTEventStateBlockUnknown : SNTEventStateUnknown);
+    }
   }
   {
-    // Direct seatbelt rule (no CEL): same expectations as above, plus a
-    // non-empty seatbeltPolicy on the rule.
+    // Direct seatbelt rule (no CEL), with a non-empty seatbeltPolicy.
     SNTRule* r = [[SNTRule alloc]
            initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                         state:SNTRuleStateSeatbelt
@@ -1610,7 +1570,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
   };
   SNTRule* rule = [[SNTRule alloc]
          initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-                      state:SNTRuleStateCELv2
+                      state:SNTRuleStateCEL
                        type:SNTRuleTypeBinary
                   customMsg:nil
                   customURL:nil
@@ -1640,58 +1600,126 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
   }
 }
 
-// A DB CEL rule (state CELv2) allows a matching binary, and repeated
-// evaluation of the same identity yields the same decision (exercises the
-// compiled-plan cache reuse path introduced in SNTPolicyProcessor).
+// A rule whose expression compiles follows failClosed when the callback returns
+// no activation, as a rule whose expression doesn't compile does.
+- (void)testCELRuleWithoutAnActivationFollowsFailClosed {
+  ActivationCallbackBlock activation =
+      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool) {
+    return nullptr;
+  };
+  SNTRule* rule = [[SNTRule alloc]
+         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+                      state:SNTRuleStateCEL
+                       type:SNTRuleTypeBinary
+                  customMsg:nil
+                  customURL:nil
+      eventDetailButtonText:nil
+                  timestamp:0
+                    comment:nil
+                    celExpr:@"ALLOWLIST"
+             seatbeltPolicy:nil
+                     ruleId:0
+                      error:NULL];
+  XCTAssertNotNil(rule);
+
+  for (BOOL failClosed : {NO, YES}) {
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = rule.identifier;
+    BOOL decided = [self.processor decision:cd
+                                    forRule:rule
+                        withTransitiveRules:YES
+                                 failClosed:failClosed
+                   andCELActivationCallback:activation];
+    XCTAssertEqual(decided, failClosed);
+    XCTAssertEqual(cd.decision, failClosed ? SNTEventStateBlockUnknown : SNTEventStateUnknown);
+  }
+}
+
+// In a build without CEL v2, a CEL v2 rule is handled as "evaluator
+// unavailable" without asking for an activation, and fallback expressions never
+// run.
+- (void)testCELv2RuleWithoutCELv2 {
+  if (santa::CELv2Engine::Create()) return;
+
+  __block int calls = 0;
+  ActivationCallbackBlock activation =
+      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool) {
+    calls++;
+    return nullptr;
+  };
+  SNTRule* rule = [[SNTRule alloc]
+         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+                      state:SNTRuleStateCELv2
+                       type:SNTRuleTypeBinary
+                  customMsg:nil
+                  customURL:nil
+      eventDetailButtonText:nil
+                  timestamp:0
+                    comment:nil
+                    celExpr:@"ALLOWLIST"
+             seatbeltPolicy:nil
+                     ruleId:0
+                      error:NULL];
+  XCTAssertNotNil(rule);
+
+  for (BOOL failClosed : {NO, YES}) {
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = rule.identifier;
+    BOOL decided = [self.processor decision:cd
+                                    forRule:rule
+                        withTransitiveRules:YES
+                                 failClosed:failClosed
+                   andCELActivationCallback:activation];
+    XCTAssertEqual(decided, failClosed);
+    XCTAssertEqual(cd.decision, failClosed ? SNTEventStateBlockUnknown : SNTEventStateUnknown);
+  }
+
+  [self.processor compileFallbackRules:@[ [[SNTCELFallbackRule alloc] initWithCELExpr:@"ALLOWLIST"
+                                                                            customMsg:nil
+                                                                            customURL:nil
+                                                                eventDetailButtonText:nil] ]];
+  XCTAssertFalse([self.processor evaluateCELFallbackExpressions:[[SNTCachedDecision alloc] init]
+                                                     failClosed:NO
+                                             activationCallback:activation]);
+  XCTAssertEqual(calls, 0);
+}
+
+// A DB CEL rule allows a matching binary, and repeated evaluation of the same
+// identity yields the same decision (exercises the compiled-plan cache reuse
+// path introduced in SNTPolicyProcessor).
 - (void)testDBCELRuleCachedAcrossEvaluations {
   ActivationCallbackBlock activation =
-      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
-    auto makeActivation =
-        [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
-      using ExecutableFileT = typename santa::cel::CELProtoTraits<IsV2>::ExecutableFileT;
-      using AncestorT = typename santa::cel::CELProtoTraits<IsV2>::AncestorT;
-      using FileDescriptorT = typename santa::cel::CELProtoTraits<IsV2>::FileDescriptorT;
-      auto ef = std::make_unique<ExecutableFileT>();
-      ef->mutable_signing_time()->set_seconds(1717987200);
-      ef->mutable_secure_signing_time()->set_seconds(1717987200);
-
-      return std::make_unique<santa::cel::Activation<IsV2>>(
-          std::move(ef),
-          ^std::vector<std::string>() {
-            return std::vector<std::string>{"arg1", "arg2"};
-          },
-          ^std::map<std::string, std::string>() {
-            return std::map<std::string, std::string>{{"ENV_VARIABLE1", "value1"},
-                                                      {"OTHER_ENV_VAR", "value2"}};
-          },
-          ^uid_t() {
-            return 0;
-          },
-          ^std::string() {
-            return "/";
-          },
-          ^std::string() {
-            return "/usr/bin/test";
-          },
-          ^std::vector<AncestorT>() {
-            return {};
-          },
-          ^std::vector<FileDescriptorT>() {
-            return {};
-          });
-    };
-
-    if (useV2) {
-      return makeActivation.operator()<true>();
-    } else {
-      return makeActivation.operator()<false>();
-    }
+      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool) {
+    auto ef = std::make_unique<santa::cel::CELV1::ExecutableFileT>();
+    ef->mutable_signing_time()->set_seconds(1717987200);
+    ef->mutable_secure_signing_time()->set_seconds(1717987200);
+    return std::make_unique<santa::cel::Activation<santa::cel::CELV1>>(
+        std::move(ef),
+        ^std::vector<std::string>() {
+          return std::vector<std::string>{"arg1", "arg2"};
+        },
+        ^std::map<std::string, std::string>() {
+          return std::map<std::string, std::string>{{"ENV_VARIABLE1", "value1"},
+                                                    {"OTHER_ENV_VAR", "value2"}};
+        },
+        ^std::map<std::string, std::vector<std::string>>() {
+          return {};
+        },
+        ^uid_t() {
+          return 0;
+        },
+        ^std::string() {
+          return "/";
+        },
+        ^std::string() {
+          return "/usr/bin/test";
+        });
   };
 
-  SNTRule* (^createCELRule)(NSString*, BOOL) = ^SNTRule*(NSString* celExpr, BOOL v2) {
+  SNTRule* (^createCELRule)(NSString*) = ^SNTRule*(NSString* celExpr) {
     return [[SNTRule alloc]
            initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-                        state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
+                        state:SNTRuleStateCEL
                          type:SNTRuleTypeBinary
                     customMsg:nil
                     customURL:nil
@@ -1704,7 +1732,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
                         error:NULL];
   };
 
-  SNTRule* r = createCELRule(@"target.signing_time > timestamp(1717987100)", true);
+  SNTRule* r = createCELRule(@"target.signing_time > timestamp(1717987100)");
 
   // First evaluation: compile-on-miss populates the plan cache.
   SNTCachedDecision* cd1 = [[SNTCachedDecision alloc] init];
@@ -1727,846 +1755,6 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
   XCTAssertEqual(cd2.decision, SNTEventStateAllowBinary);
 
   XCTAssertEqual(cd1.decision, cd2.decision);
-}
-
-- (SNTRule*)celV2RuleWithExpr:(NSString*)expr {
-  return [self celV2RuleWithExpr:expr
-                            type:SNTRuleTypeBinary
-                      identifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-                          ruleId:0];
-}
-
-- (SNTRule*)celV2RuleWithExpr:(NSString*)expr
-                         type:(SNTRuleType)type
-                   identifier:(NSString*)identifier
-                       ruleId:(int64_t)ruleId {
-  return [[SNTRule alloc] initWithIdentifier:identifier
-                                       state:SNTRuleStateCELv2
-                                        type:type
-                                   customMsg:nil
-                                   customURL:nil
-                       eventDetailButtonText:nil
-                                   timestamp:0
-                                     comment:nil
-                                     celExpr:expr
-                              seatbeltPolicy:nil
-                                      ruleId:ruleId
-                                       error:NULL];
-}
-
-/// Nothing about a timed rule kill is left on the decision: every one of the
-/// eight fields, since an allow that follows would record whatever survives.
-- (void)assertNoTimedKillOn:(SNTCachedDecision*)cd {
-  XCTAssertNil(cd.timedRuleKillDeadline);
-  XCTAssertNil(cd.timedRuleKillNotifyAt);
-  XCTAssertEqual(cd.timedRuleKillRuleType, SNTRuleTypeUnknown);
-  XCTAssertNil(cd.timedRuleKillIdentifier);
-  XCTAssertNil(cd.timedRuleKillWindowDays);
-  XCTAssertNil(cd.timedRuleKillWindowStart);
-  XCTAssertNil(cd.timedRuleKillWindowEnd);
-  XCTAssertNil(cd.timedRuleKillWindowZone);
-}
-
-// A database rule may use policy_for_range(): in range it decides with its
-// policy argument, out of range with its out_of_range_policy argument. Either
-// way the decision is not cacheable, because the window edge has to enforce
-// itself on the next exec.
-- (void)testCELRulePolicyForRange {
-  SNTRule* inRange = [self celV2RuleWithExpr:@"policy_for_range(now() - duration('1h'), "
-                                             @"now() + duration('1h'), ALLOWLIST, BLOCKLIST)"];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = inRange.identifier;
-  [self.processor decision:cd
-                       forRule:inRange
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-  XCTAssertFalse(cd.cacheable);
-
-  SNTRule* outOfRange = [self celV2RuleWithExpr:@"policy_for_range(now() + duration('1h'), "
-                                                @"now() + duration('2h'), ALLOWLIST, BLOCKLIST)"];
-  SNTCachedDecision* outCD = [[SNTCachedDecision alloc] init];
-  outCD.sha256 = outOfRange.identifier;
-  [self.processor decision:outCD
-                       forRule:outOfRange
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertEqual(outCD.decision, SNTEventStateBlockBinary);
-  XCTAssertFalse(outCD.cacheable);
-}
-
-// An in-window kill_on_expiry() rides out on the decision, named by the rule it
-// came from: the rule type, the identifier exactly as the rule table stores it,
-// and the deciding rule's server-assigned id, which is the version the kill is
-// recorded under. Recording it is SNTExecutionController's job, once the
-// execution is known to proceed.
-- (void)testCELRulePolicyForRangeRecordsTheKillOnTheDecision {
-  NSString* expr = @"policy_for_range([0, 1, 2, 3, 4, 5, 6], '00:00', '00:00', "
-                   @"kill_on_expiry(ALLOWLIST), BLOCKLIST)";
-  // A lowercase team ID, which SNTRule uppercases: the identifier that travels
-  // with the kill has to be the rule's, since that is what the fire-time
-  // re-check looks up, case-sensitively.
-  SNTRule* rule = [self celV2RuleWithExpr:expr
-                                     type:SNTRuleTypeSigningID
-                               identifier:@"abcde12345:com.example.app"
-                                   ruleId:kDecidingRuleID];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.signingID = rule.identifier;
-
-  [self.processor decision:cd
-                       forRule:rule
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-
-  XCTAssertEqual(cd.decision, SNTEventStateAllowSigningID);
-  // Equal ends make the window the whole day, so it closes at the next local
-  // midnight.
-  XCTAssertNotNil(cd.timedRuleKillDeadline);
-  XCTAssertGreaterThan([cd.timedRuleKillDeadline timeIntervalSinceNow], 0);
-
-  XCTAssertEqual(cd.timedRuleKillRuleType, SNTRuleTypeSigningID);
-  XCTAssertEqualObjects(cd.timedRuleKillIdentifier, rule.identifier);
-  XCTAssertEqualObjects(cd.timedRuleKillIdentifier, @"ABCDE12345:com.example.app");
-  XCTAssertEqual(cd.ruleId, kDecidingRuleID);
-
-  XCTAssertEqual(cd.timedRuleKillWindowDays.count, 7u);
-  XCTAssertEqualObjects(cd.timedRuleKillWindowStart, @"00:00");
-  XCTAssertEqualObjects(cd.timedRuleKillWindowEnd, @"00:00");
-  // No zone argument, so the recorded shape carries the calendar the window was
-  // read in rather than nothing: "local", which the kill-time re-check resolves
-  // back to the host's zone.
-  XCTAssertEqualObjects(cd.timedRuleKillWindowZone, @"local");
-}
-
-// Nothing rides out when no kill was asked for, which is the processor's own
-// pendingKill.has_value() guard.
-- (void)testCELRulePolicyForRangeRecordsNothingWithoutAnOpenKillingWindow {
-  SNTRule* noKill =
-      [self celV2RuleWithExpr:@"policy_for_range([0, 1, 2, 3, 4, 5, 6], '00:00', '00:00', "
-                              @"ALLOWLIST, BLOCKLIST)"];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = noKill.identifier;
-  [self.processor decision:cd
-                       forRule:noKill
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-  XCTAssertNil(cd.timedRuleKillDeadline);
-}
-
-// A rule can evaluate cleanly and still not decide: the (rule type, rule state)
-// pair may not be in the decisions map, in which case the execution falls
-// through to the fallback expressions, the platform allow, a scope allow or
-// Monitor mode. A TEAMID rule returning ALLOWLIST_COMPILER is exactly that case.
-// Whatever allows the execution then is not this rule, so nothing about it may
-// be left on the decision for that allow to record.
-- (void)testCELRuleThatDoesNotDecideLeavesNoTimedKill {
-  SNTRule* rule =
-      [self celV2RuleWithExpr:@"policy_for_range([0, 1, 2, 3, 4, 5, 6], '00:00', '00:00', "
-                              @"ALLOWLIST_COMPILER, BLOCKLIST)"
-                         type:SNTRuleTypeTeamID
-                   identifier:@"ABCDE12345"
-                       ruleId:0];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.teamID = rule.identifier;
-
-  BOOL decisionIsFinal = [self.processor decision:cd
-                                          forRule:rule
-                              withTransitiveRules:YES
-                                       failClosed:NO
-                         andCELActivationCallback:[self fallbackTestActivationCallback]];
-
-  XCTAssertFalse(decisionIsFinal, @"TEAMID + AllowCompiler is not a decision this rule can make");
-  [self assertNoTimedKillOn:cd];
-}
-
-// A deadline is only ever attributed to the rule that produced it, so evaluating
-// another rule onto the same decision drops what the first one left.
-- (void)testCELRuleTimedKillIsClearedByTheNextEvaluation {
-  SNTRule* killing =
-      [self celV2RuleWithExpr:@"policy_for_range([0, 1, 2, 3, 4, 5, 6], '00:00', '00:00', "
-                              @"kill_on_expiry(ALLOWLIST), BLOCKLIST)"];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = killing.identifier;
-  [self.processor decision:cd
-                       forRule:killing
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertNotNil(cd.timedRuleKillDeadline);
-
-  [self.processor decision:cd
-                       forRule:[self celV2RuleWithExpr:@"ALLOWLIST"]
-           withTransitiveRules:YES
-                    failClosed:NO
-      andCELActivationCallback:[self fallbackTestActivationCallback]];
-  [self assertNoTimedKillOn:cd];
-}
-
-// UNSPECIFIED is for fallback expressions, which have a next rule to fall
-// through to; a database rule naming it fails to compile. The activation's euid
-// is 501, so the ALLOWLIST branch is the one that would be taken: no decision
-// here means the expression never compiled, not that it returned UNSPECIFIED.
-- (void)testCELRuleCannotUseUnspecified {
-  SNTRule* r = [self celV2RuleWithExpr:@"euid == 501 ? ALLOWLIST : UNSPECIFIED"];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = r.identifier;
-
-  BOOL decisionIsFinal = [self.processor decision:cd
-                                          forRule:r
-                              withTransitiveRules:YES
-                                       failClosed:NO
-                         andCELActivationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertFalse(decisionIsFinal);
-  XCTAssertEqual(cd.decision, SNTEventStateUnknown);
-}
-
-- (void)testCELAncestors {
-  using AncestorT = santa::cel::CELProtoTraits<true>::AncestorT;
-
-  ActivationCallbackBlock activation =
-      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
-    auto makeActivation =
-        [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
-      using ExecutableFileT = typename santa::cel::CELProtoTraits<IsV2>::ExecutableFileT;
-      using ActivationAncestorT = typename santa::cel::CELProtoTraits<IsV2>::AncestorT;
-      using ActivationFileDescriptorT = typename santa::cel::CELProtoTraits<IsV2>::FileDescriptorT;
-      auto ef = std::make_unique<ExecutableFileT>();
-
-      return std::make_unique<santa::cel::Activation<IsV2>>(
-          std::move(ef),
-          ^std::vector<std::string>() {
-            return std::vector<std::string>{"./malware", "--stealth"};
-          },
-          ^std::map<std::string, std::string>() {
-            return std::map<std::string, std::string>{};
-          },
-          ^uid_t() {
-            return 501;
-          },
-          ^std::string() {
-            return "/Users/admin";
-          },
-          ^std::string() {
-            return "/usr/bin/test";
-          },
-          ^std::vector<ActivationAncestorT>() {
-            if constexpr (IsV2) {
-              AncestorT launchd;
-              launchd.set_path("/sbin/launchd");
-              launchd.set_signing_id("platform:com.apple.xpc.launchd");
-              launchd.set_team_id("");
-              launchd.set_cdhash("abcd1234abcd1234abcd1234abcd1234abcd1234");
-
-              AncestorT terminal;
-              terminal.set_path("/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-              terminal.set_signing_id("platform:com.apple.Terminal");
-              terminal.set_team_id("");
-              terminal.set_cdhash("ef012345ef012345ef012345ef012345ef012345");
-
-              AncestorT zsh;
-              zsh.set_path("/bin/zsh");
-              zsh.set_signing_id("platform:com.apple.zsh");
-              zsh.set_team_id("");
-              zsh.set_cdhash("56789abc56789abc56789abc56789abc56789abc");
-
-              AncestorT curl;
-              curl.set_path("/usr/bin/curl");
-              curl.add_args("curl");
-              curl.add_args("-fsSL");
-              curl.set_signing_id("platform:com.apple.curl");
-              curl.set_team_id("");
-              curl.set_cdhash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
-
-              return std::vector<AncestorT>{curl, zsh, terminal, launchd};
-            } else {
-              return {};
-            }
-          },
-          ^std::vector<ActivationFileDescriptorT>() {
-            return {};
-          });
-    };
-
-    if (useV2) {
-      return makeActivation.operator()<true>();
-    } else {
-      return makeActivation.operator()<false>();
-    }
-  };
-
-  SNTRule* (^createCELRule)(NSString*, BOOL) = ^SNTRule*(NSString* celExpr, BOOL v2) {
-    return [[SNTRule alloc]
-           initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-                        state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
-                         type:SNTRuleTypeBinary
-                    customMsg:nil
-                    customURL:nil
-        eventDetailButtonText:nil
-                    timestamp:0
-                      comment:nil
-                      celExpr:celExpr
-               seatbeltPolicy:nil
-                       ruleId:0
-                        error:NULL];
-  };
-
-  // Test: Check that an ancestor with a specific path exists
-  {
-    SNTRule* r = createCELRule(@"ancestors.exists(a, a.path == '/bin/zsh')", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Check that no ancestor matches a non-existent path
-  {
-    SNTRule* r = createCELRule(@"ancestors.exists(a, a.path == '/usr/bin/python3')", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Block if any ancestor has a specific signing_id
-  {
-    SNTRule* r = createCELRule(@"ancestors.exists(a, a.signing_id == 'platform:com.apple.curl') "
-                                "? BLOCKLIST : ALLOWLIST",
-                               true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
-    XCTAssertFalse(cd.silentBlockGUI);
-    XCTAssertFalse(cd.silentBlockTTY);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Verify all ancestors are platform binaries (signing_id starts with "platform:")
-  {
-    SNTRule* r = createCELRule(@"ancestors.all(a, a.signing_id.startsWith('platform:'))", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Check ancestor list size
-  {
-    SNTRule* r = createCELRule(@"size(ancestors) == 4", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Block if launched from Terminal (checking ancestor path with endsWith)
-  {
-    SNTRule* r = createCELRule(
-        @"ancestors.exists(a, a.path.endsWith('/Terminal')) ? BLOCKLIST : ALLOWLIST", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
-    XCTAssertFalse(cd.silentBlockGUI);
-    XCTAssertFalse(cd.silentBlockTTY);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Match ancestor by cdhash
-  {
-    SNTRule* r = createCELRule(
-        @"ancestors.exists(a, a.cdhash == 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-
-  // Test: Index into a repeated field nested within an ancestor (ancestors[0] is curl).
-  {
-    SNTRule* r = createCELRule(@"ancestors[0].args[1] == '-fsSL'", true);
-    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-    cd.sha256 = r.identifier;
-    [self.processor decision:cd
-                         forRule:r
-             withTransitiveRules:YES
-                      failClosed:NO
-        andCELActivationCallback:activation];
-    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
-    XCTAssertFalse(cd.cacheable);
-  }
-}
-
-#pragma mark - CEL Fallback Expression Tests
-
-- (ActivationCallbackBlock)fallbackTestActivationCallback {
-  return ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
-    using ExecutableFileT = typename santa::cel::CELProtoTraits<true>::ExecutableFileT;
-    using AncestorT = typename santa::cel::CELProtoTraits<true>::AncestorT;
-    using FileDescriptorT = typename santa::cel::CELProtoTraits<true>::FileDescriptorT;
-
-    auto ef = std::make_unique<ExecutableFileT>();
-    ef->set_signing_id("ZMCG7MLDV9:com.example.testbinary");
-
-    if (useV2) {
-      return std::make_unique<santa::cel::Activation<true>>(
-          std::move(ef),
-          ^std::vector<std::string>() {
-            return {"arg0", "arg1"};
-          },
-          ^std::map<std::string, std::string>() {
-            return {{"HOME", "/Users/test"}};
-          },
-          ^uid_t() {
-            return 501;
-          },
-          ^std::string() {
-            return "/tmp";
-          },
-          ^std::string() {
-            return "/usr/bin/test";
-          },
-          ^std::vector<AncestorT>() {
-            return {};
-          },
-          ^std::vector<FileDescriptorT>() {
-            return {};
-          });
-    } else {
-      using V1FileT = typename santa::cel::CELProtoTraits<false>::ExecutableFileT;
-      using V1AncestorT = typename santa::cel::CELProtoTraits<false>::AncestorT;
-      using V1FileDescriptorT = typename santa::cel::CELProtoTraits<false>::FileDescriptorT;
-      auto v1ef = std::make_unique<V1FileT>();
-      return std::make_unique<santa::cel::Activation<false>>(
-          std::move(v1ef),
-          ^std::vector<std::string>() {
-            return {};
-          },
-          ^std::map<std::string, std::string>() {
-            return {};
-          },
-          ^uid_t() {
-            return 0;
-          },
-          ^std::string() {
-            return "";
-          },
-          ^std::string() {
-            return "/usr/bin/test";
-          },
-          ^std::vector<V1AncestorT>() {
-            return {};
-          },
-          ^std::vector<V1FileDescriptorT>() {
-            return {};
-          });
-    }
-  };
-}
-
-- (SNTCELFallbackRule*)ruleWithExpr:(NSString*)expr {
-  return [[SNTCELFallbackRule alloc] initWithCELExpr:expr
-                                           customMsg:nil
-                                           customURL:nil
-                               eventDetailButtonText:nil];
-}
-
-- (void)testCELFallbackExpressionAllow {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-}
-
-- (void)testCELFallbackExpressionBlock {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"BLOCKLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
-}
-
-- (void)testCELFallbackExpressionSilentBlock {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"SILENT_BLOCKLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
-  XCTAssertTrue(cd.silentBlockGUI);
-  XCTAssertTrue(cd.silentBlockTTY);
-}
-
-- (void)testCELFallbackUnspecifiedSkipsToNext {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"UNSPECIFIED"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-}
-
-// A fallback chain's cacheability is the AND of every rule evaluated, not just
-// the one that produces the decision. If an earlier rule reads per-execution
-// context (args here) and then falls through with UNSPECIFIED, a later constant
-// ALLOWLIST must not be cached: the ES cache is keyed by vnode, so a different
-// exec with different args could be wrongly auto-allowed. This depends on
-// cd.cacheable being applied before the early UNSPECIFIED return and on the
-// shared activation's memoizer state persisting across the chain.
-- (void)testCELFallbackChainContextFallThroughIsNotCacheable {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"size(args) > 100 ? ALLOWLIST : UNSPECIFIED"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-  XCTAssertTrue(cd.cacheable);  // sanity: starts cacheable
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-  XCTAssertFalse(cd.cacheable);
-}
-
-// As above, but the earlier rule uses today() (relative time) before falling
-// through. today() makes the result non-cacheable, and that must stick through
-// to the constant ALLOWLIST that follows.
-- (void)testCELFallbackChainRelativeTimeFallThroughIsNotCacheable {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"today() == today() ? UNSPECIFIED : ALLOWLIST"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-  XCTAssertFalse(cd.cacheable);
-}
-
-// Control: a constant-only chain (no per-exec context, no today()) stays
-// cacheable, proving the assertions above flip due to the context touch and not
-// merely because the chain fell through.
-- (void)testCELFallbackChainConstantFallThroughStaysCacheable {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"UNSPECIFIED"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-  XCTAssertTrue(cd.cacheable);
-}
-
-- (void)testCELFallbackAllUnspecifiedFallsThrough {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"UNSPECIFIED"],
-    [self ruleWithExpr:@"UNSPECIFIED"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertFalse(handled);
-}
-
-- (void)testCELFallbackFirstMatchWins {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"BLOCKLIST"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
-}
-
-- (void)testCELFallbackEmptyRulesReturnNO {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertFalse(handled);
-}
-
-- (void)testCELFallbackWithTargetField {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self
-        ruleWithExpr:
-            @"target.signing_id == 'ZMCG7MLDV9:com.example.testbinary' ? ALLOWLIST : UNSPECIFIED"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
-}
-
-- (void)testCELFallbackUncacheableFieldsAreAvailable {
-  // The full activation (including args) is passed through to fallback rules.
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"size(args) > 0 ? BLOCKLIST : UNSPECIFIED"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  // args has ["arg0", "arg1"], so size(args) > 0 is true, returning BLOCKLIST
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
-}
-
-// policy_for_range() is declared for database rules only, so a fallback
-// expression naming it fails to compile like any other unknown function. A
-// compile failure drops the whole batch, so the ALLOWLIST behind it never gets
-// a chance and the empty batch published at init still stands.
-- (void)testCELFallbackCannotUsePolicyForRange {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"policy_for_range(duration('30m'), kill_on_expiry(ALLOWLIST))"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertFalse(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateUnknown);
-
-  // UNSPECIFIED, on the other hand, is still declared for fallback expressions:
-  // the same batch shape compiles and the second rule decides.
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"UNSPECIFIED"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* control = [[SNTCachedDecision alloc] init];
-  control.sha256 = @"aabbccdd";
-
-  XCTAssertTrue([self.processor
-      evaluateCELFallbackExpressions:control
-                          failClosed:NO
-                  activationCallback:[self fallbackTestActivationCallback]]);
-  XCTAssertEqual(control.decision, SNTEventStateAllowCELFallback);
-}
-
-- (void)testCELFallbackInvalidExpressionSkipped {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"this is invalid !!!"],
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertFalse(handled);
-}
-
-- (void)testCELFallbackNilActivationCallbackReturnNO {
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
-    [self ruleWithExpr:@"ALLOWLIST"],
-  ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled = [self.processor evaluateCELFallbackExpressions:cd
-                                                     failClosed:NO
-                                             activationCallback:nil];
-  XCTAssertFalse(handled);
-}
-
-- (void)testCELFallbackCustomMsgAndURL {
-  SNTCELFallbackRule* rule =
-      [[SNTCELFallbackRule alloc] initWithCELExpr:@"BLOCKLIST"
-                                        customMsg:@"Custom block message"
-                                        customURL:@"https://example.com/details"
-                            eventDetailButtonText:@"Request Access"];
-  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[ rule ]];
-  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-  cd.sha256 = @"aabbccdd";
-
-  BOOL handled =
-      [self.processor evaluateCELFallbackExpressions:cd
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(handled);
-  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
-  XCTAssertEqualObjects(cd.customMsg, @"Custom block message");
-  XCTAssertEqualObjects(cd.customURL, @"https://example.com/details");
-  XCTAssertEqualObjects(cd.eventDetailButtonText, @"Request Access");
-}
-
-// Concurrent evaluation while another thread repeatedly recompiles/swaps the
-// fallback rule set (held in the atomically-swapped shared_ptr<const
-// FallbackBatch>). Every rule set installed here is non-empty and matches
-// unconditionally (ALLOWLIST/BLOCKLIST), and the initial set is published before
-// any thread starts, so a correct swap always yields a fallback decision. A
-// handled == NO result, a decision that is neither allow nor block, a crash, or
-// a UAF would each mean a reader observed a torn/lost/empty batch (a broken
-// swap), so all are treated as failures.
-- (void)testCELFallbackConcurrentEvalDuringRecompile {
-  // Sanity: install rules directly through the writer entry point and confirm
-  // the eval path is wired before introducing any concurrency.
-  [self.processor compileFallbackRules:@[ [self ruleWithExpr:@"ALLOWLIST"] ]];
-  SNTCachedDecision* sanityCD = [[SNTCachedDecision alloc] init];
-  sanityCD.sha256 = @"aabbccdd";
-  BOOL sanityHandled =
-      [self.processor evaluateCELFallbackExpressions:sanityCD
-                                          failClosed:NO
-                                  activationCallback:[self fallbackTestActivationCallback]];
-  XCTAssertTrue(sanityHandled);
-  XCTAssertEqual(sanityCD.decision, SNTEventStateAllowCELFallback);
-
-  // Three distinct non-empty rule sets the writer thread cycles through.
-  NSArray<NSArray<SNTCELFallbackRule*>*>* ruleSets = @[
-    @[ [self ruleWithExpr:@"ALLOWLIST"] ],
-    @[ [self ruleWithExpr:@"BLOCKLIST"] ],
-    @[ [self ruleWithExpr:@"BLOCKLIST"], [self ruleWithExpr:@"ALLOWLIST"] ],
-  ];
-
-  constexpr int kWriterIters = 500;
-  constexpr int kReaderThreads = 8;
-  constexpr int kReaderIters = 1500;
-  std::atomic<int> failures{0};
-
-  SNTPolicyProcessor* processor = self.processor;
-
-  std::thread writer([processor, ruleSets]() {
-    for (int i = 0; i < kWriterIters; i++) {
-      [processor compileFallbackRules:ruleSets[i % 3]];
-    }
-  });
-
-  std::vector<std::thread> readers;
-  readers.reserve(kReaderThreads);
-  for (int t = 0; t < kReaderThreads; t++) {
-    readers.emplace_back([self, processor, &failures]() {
-      for (int i = 0; i < kReaderIters; i++) {
-        SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
-        cd.sha256 = @"aabbccdd";
-        BOOL handled =
-            [processor evaluateCELFallbackExpressions:cd
-                                           failClosed:NO
-                                   activationCallback:[self fallbackTestActivationCallback]];
-        // A correct swap always yields a fallback decision (see the test's doc
-        // comment), so NO — or any other decision — is a failure.
-        if (!handled || (cd.decision != SNTEventStateAllowCELFallback &&
-                         cd.decision != SNTEventStateBlockCELFallback)) {
-          failures.fetch_add(1);
-        }
-      }
-    });
-  }
-
-  writer.join();
-  for (auto& th : readers) {
-    th.join();
-  }
-
-  XCTAssertEqual(failures.load(), 0);
 }
 
 - (void)testRuleIdPropagation {

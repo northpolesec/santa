@@ -82,27 +82,37 @@ typedef NS_ENUM(NSInteger, SNTRuleAddSource) {
 - (void)killProcesses:(SNTKillRequest*)killRequest reply:(void (^)(SNTKillResponse*))reply;
 
 ///
-///  Upload the binary named in a serialized santa.commands.v1.BinaryUploadRequest to
-///  the workshop bucket via Sleigh. reply receives a serialized
-///  santa.commands.v1.BinaryUploadResponse.
+///  Upload the binary named in serializedRequest to the workshop bucket via Sleigh.
+///  reply receives the serialized response.
 ///
 - (void)uploadBinary:(NSData*)serializedRequest reply:(void (^)(NSData* serializedResponse))reply;
 
 ///
-///  Run a Sleigh package-inventory scan described by a serialized
-///  santa.commands.v1.PackageInventoryRequest. reply receives a serialized
-///  santa.commands.v1.PackageInventoryResponse.
+///  Run a Sleigh package-inventory scan described by serializedRequest. reply
+///  receives the serialized response.
 ///
 - (void)runPackageInventory:(NSData*)serializedRequest
                       reply:(void (^)(NSData* serializedResponse))reply;
 
 ///
-///  Run a Sleigh AI account inventory scan described by a serialized
-///  santa.commands.v1.AIAccountInventoryRequest. reply receives a serialized
-///  santa.commands.v1.AIAccountInventoryResponse.
+///  Run a Sleigh AI account inventory scan described by serializedRequest. reply
+///  receives the serialized response.
 ///
 - (void)runAIAccountInventory:(NSData*)serializedRequest
                         reply:(void (^)(NSData* serializedResponse))reply;
+
+///
+///  Run a Sleigh AI session scan described by serializedRequest. reply
+///  receives the serialized response.
+///
+- (void)runAISessionScan:(NSData*)serializedRequest
+                   reply:(void (^)(NSData* serializedResponse))reply;
+
+///
+///  Delete the files that serializedRequest names, through Sleigh. reply
+///  receives the serialized response.
+///
+- (void)deleteFiles:(NSData*)serializedRequest reply:(void (^)(NSData* serializedResponse))reply;
 
 ///
 /// Control Ops

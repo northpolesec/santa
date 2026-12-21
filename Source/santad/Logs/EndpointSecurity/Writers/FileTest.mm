@@ -171,6 +171,26 @@ bool WaitForBufferSize(std::shared_ptr<FilePeer> file, size_t expectedSize) {
   XCTAssertNotEqual(wantSBAfterDelete.st_ino, wantSBAfterRename.st_ino);
 }
 
+- (void)testFileMode {
+  // A log that santad creates is owner-only.
+  auto file = std::make_shared<FilePeer>(self.logPath, 100, 500, self.q, self.timer);
+  XCTAssertNotNil(file->FileHandle());
+
+  struct stat sb;
+  XCTAssertEqual(stat([self.logPath UTF8String], &sb), 0);
+  XCTAssertEqual(sb.st_mode & ACCESSPERMS, 0600);
+
+  // A log that already exists keeps its mode, which newsyslog sets on rotation.
+  XCTAssertTrue([self.fileManager createFileAtPath:self.logRenamePath
+                                          contents:nil
+                                        attributes:@{NSFilePosixPermissions : @0644}]);
+  auto existing = std::make_shared<FilePeer>(self.logRenamePath, 100, 500, self.q, self.timer);
+  XCTAssertNotNil(existing->FileHandle());
+
+  XCTAssertEqual(stat([self.logRenamePath UTF8String], &sb), 0);
+  XCTAssertEqual(sb.st_mode & ACCESSPERMS, 0644);
+}
+
 - (void)testWrite {
   // Start with empty file. Perform two writes. The first will only go into the
   // internal buffer. The second will meet/exceed capacity and flush to disk

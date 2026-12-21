@@ -55,6 +55,67 @@ describe("evaluate", () => {
     expect(result.cacheable).toBe(false);
   });
 
+  it("marks expressions referencing env_values as non-cacheable", () => {
+    const result = evaluate(
+      "env_values.HOME == ['/Users/user']",
+      DEFAULT_YAML,
+    );
+    expect(result.valid).toBe(true);
+    expect(result.value).toBe("ALLOWLIST");
+    expect(result.cacheable).toBe(false);
+  });
+
+  it("evaluates the documented env_values rules", () => {
+    const yaml = "env_values:\n  X: [safe, bad]\n  Y: []\n  NODE_OPTIONS: ['--inspect']";
+    const cases: [string, string][] = [
+      [
+        "has(env_values.NODE_OPTIONS) && (size(env_values.NODE_OPTIONS) > 1 || env_values.NODE_OPTIONS.exists(v, v.contains('--inspect'))) ? BLOCKLIST : ALLOWLIST",
+        "BLOCKLIST",
+      ],
+      ["has(env_values.X) && env_values.X == ['safe'] ? ALLOWLIST : BLOCKLIST", "BLOCKLIST"],
+      [
+        "has(env_values.Y) && size(env_values.Y) > 0 && env_values.Y.all(v, v == 'safe') ? ALLOWLIST : BLOCKLIST",
+        "BLOCKLIST",
+      ],
+      ["env_values.exists(k, size(env_values[k]) > 1) ? BLOCKLIST : ALLOWLIST", "BLOCKLIST"],
+    ];
+    for (const [expr, want] of cases) {
+      const result = evaluate(expr, yaml);
+      expect(result.error, expr).toBeUndefined();
+      expect(result.value, expr).toBe(want);
+    }
+
+    const safeYaml = "env_values:\n  X: [safe]\n  NODE_OPTIONS: ['--max-old-space-size=64']";
+    const allowCases: string[] = [
+      "has(env_values.NODE_OPTIONS) && (size(env_values.NODE_OPTIONS) > 1 || env_values.NODE_OPTIONS.exists(v, v.contains('--inspect'))) ? BLOCKLIST : ALLOWLIST",
+      "has(env_values.X) && env_values.X == ['safe'] ? ALLOWLIST : BLOCKLIST",
+      "has(env_values.X) && size(env_values.X) > 0 && env_values.X.all(v, v == 'safe') ? ALLOWLIST : BLOCKLIST",
+      "env_values.exists(k, size(env_values[k]) > 1) ? BLOCKLIST : ALLOWLIST",
+    ];
+    for (const expr of allowCases) {
+      const result = evaluate(expr, safeYaml);
+      expect(result.error, expr).toBeUndefined();
+      expect(result.value, expr).toBe("ALLOWLIST");
+    }
+  });
+
+  it("converts YAML numbers in env_values to strings", () => {
+    const result = evaluate(
+      "env_values.PORT.exists(v, v == '8080')",
+      "env_values:\n  PORT: [8080]",
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.value).toBe("ALLOWLIST");
+  });
+
+  it("rejects a non-string comparison on env_values", () => {
+    const result = evaluate(
+      "env_values.X.exists(v, v == 1)",
+      "env_values:\n  X: ['1']",
+    );
+    expect(result.valid).toBe(false);
+  });
+
   it("marks expressions referencing euid as non-cacheable", () => {
     const result = evaluate("euid == 501", DEFAULT_YAML);
     expect(result.valid).toBe(true);

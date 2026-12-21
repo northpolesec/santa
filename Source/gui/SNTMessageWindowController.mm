@@ -52,12 +52,16 @@
   [NSApp activateIgnoringOtherApps:YES];
 }
 
-- (IBAction)closeWindow:(id)sender {
-  [self windowWillClose:sender];
-  [self.window close];
-}
-
 - (void)windowWillClose:(NSNotification*)notification {
+  // The SwiftUI content holds the window, so the two keep each other alive after
+  // the close, and a window that is never freed is never removed from WindowServer.
+  // Drop the content on the next turn: the SwiftUI action that called -close is
+  // still on the stack here.
+  NSWindow* window = self.window;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    window.contentViewController = nil;
+  });
+
   if (!self.delegate) return;
 
   if (self.silenceFutureNotificationsPeriod) {

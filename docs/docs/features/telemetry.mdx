@@ -168,7 +168,8 @@ uploaded to the sync server.
 
 Emitted whenever Santa creates a local allowlist rule for a binary created by an
 allowed compiler. This will only occur if Transitive Allowlisting is enabled and
-the host has one or more `ALLOWLIST_COMPILER` rules.
+the host has one or more `ALLOWLIST_COMPILER` rules, or a CEL fallback rule that
+returns `ALLOWLIST_COMPILER`.
 
 - The pid and pidversion of the process that created the binary
 - The path of the new binary
@@ -369,27 +370,19 @@ Applies when using the `file` or `json` log types.
 
 #### Log File Permissions
 
-The log and its rotated archives have the owner `root:wheel` and the mode
-`0644`, so every account on the Mac can read the log.
-
-:::warning
-
-An upcoming release changes the default mode to `0600`, so that only root can
-read the log. If a tool that does not run as root reads the log, for example a
-log shipper, change the newsyslog file as described below before you upgrade.
-To keep the mode `0644`, make any change to the file, for example add a
-comment.
-
-:::
+By default, only root can read the event log. The log and its rotated archives
+have the owner `root:wheel` and the mode `0600`.
 
 newsyslog rotates the log with the settings in
 `/etc/newsyslog.d/com.northpolesec.santa.newsyslog.conf`. newsyslog applies the
-owner, group, and mode in that file to each new log and to each archive.
+owner, group, and mode in that file to each new log and to each archive. santad
+creates the log with the mode `0600` only when the log does not exist. santad
+does not change the mode of a log that exists.
 
-To change who can read the log, change the owner, group, and mode in the
-newsyslog file. For example, `root:wheel 600` lets only root read the log, and
-`root:logshipper 640` lets members of the `logshipper` group read it. Always
-give a group: if the group is empty, newsyslog uses the group `admin`.
+To let an account other than root read the log, for example a log shipper,
+change the owner, group, and mode in the newsyslog file. For example,
+`root:logshipper 640` lets members of the `logshipper` group read the log.
+Always give a group: if the group is empty, newsyslog uses the group `admin`.
 
 Then rotate the log to apply the new owner, group, and mode to the files that
 exist now:
@@ -407,7 +400,11 @@ opened the log before the rotation does not get new events from the old file.
 
 Santa installs and upgrades do not overwrite a newsyslog file that you changed.
 Santa replaces the file only when it is missing or is a copy that an earlier
-version of Santa installed.
+version of Santa installed. When Santa replaces it, Santa also applies the mode
+in the new file to the existing log and archives, and rotates the log. If Santa
+keeps a newsyslog file that you changed, Santa does not change the existing log
+and archives. To apply the mode in your file to them, rotate the log as
+described above.
 
 To go back to the newsyslog file that Santa manages, copy the file from the
 Santa bundle and rotate the log:
@@ -422,7 +419,12 @@ file from the Santa bundle rotates only `/var/db/santa/santa.log`. If you set
 `EventLogPath`, remove it and restart the Mac before you copy the file. Santa
 reads `EventLogPath` only when it starts.
 
-If you change `EventLogPath`, add a line for the new path to the newsyslog file.
+If you change `EventLogPath`, add a line for the new path to the newsyslog file,
+with the owner, group, and mode that you want, for example `root:wheel 600`.
+Santa does not change the mode of a log at a custom path that exists, and an
+earlier version of Santa created such a log with the mode `0644`. To apply the
+mode in your line to the log and its archives, rotate the log as described
+above.
 
 ### Protobuf-based Options
 
@@ -444,6 +446,9 @@ For events with more than one target path (rename, clone, copyfile,
 exchangedata, and link), the event is logged if any target path is not excluded
 by `FileChangesPrefixFilters` and matches `FileChangesRegex`. For example, a
 rename from an excluded path into a monitored path is logged.
+
+Events with a path that Endpoint Security truncated are always logged, with the
+partial path that Endpoint Security provides.
 
 ### Additional Options
 

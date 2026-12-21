@@ -21,8 +21,8 @@
 #include <utility>
 
 #include "Source/common/cel/Activation.h"
-#include "Source/common/cel/CELProtoTraits.h"
-#include "Source/common/cel/PolicyForRangeFunction.h"
+#include "Source/common/cel/Annotation.h"
+#include "Source/common/cel/TimeWindow.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
@@ -40,10 +40,9 @@ namespace santa {
 namespace cel {
 
 // Result of evaluating a CEL expression
-template <bool IsV2>
+template <typename F>
 struct EvaluationResult {
-  using Traits = CELProtoTraits<IsV2>;
-  using ReturnValue = typename Traits::ReturnValue;
+  using ReturnValue = typename F::ReturnValue;
 
   ReturnValue value;
   bool cacheable;
@@ -52,6 +51,8 @@ struct EvaluationResult {
   // Set when policy_for_range() matched an open window with a kill_on_expiry()
   // policy. The deadline is only recorded if the execution is allowed to run.
   std::optional<PendingKill> pendingKill;
+  // Applied to the process tree only if the execution proceeds.
+  PendingAnnotations pendingAnnotations;
 
   EvaluationResult(ReturnValue v, bool c,
                    std::optional<uint64_t> cooldown = std::nullopt,
@@ -62,20 +63,15 @@ struct EvaluationResult {
         pendingKill(std::move(kill)) {}
 };
 
-template <bool IsV2>
+template <typename F>
 class Evaluator {
  public:
-  using Traits = CELProtoTraits<IsV2>;
-  using ReturnValue = typename Traits::ReturnValue;
-  using ActivationT = Activation<IsV2>;
-  using EvaluationResultT = EvaluationResult<IsV2>;
+  using ReturnValue = typename F::ReturnValue;
+  using ActivationT = Activation<F>;
+  using EvaluationResultT = EvaluationResult<F>;
 
-  // allowUnspecified permits the expression to return UNSPECIFIED (fall through
-  // to the next rule). Only fallback expressions should set this; regular rules
-  // leave it false so a UNSPECIFIED return fails to compile. It also decides
-  // whether policy_for_range() is declared, which is the other way around: a
-  // fallback expression carries no rule identity for a time window to attach
-  // to, so only rules get the function. No-op for V1.
+  // Only fallback expressions set allowUnspecified. The family decides what it
+  // means.
   static absl::StatusOr<std::unique_ptr<Evaluator>> Create(
       bool allowUnspecified = false);
 
@@ -104,11 +100,12 @@ class Evaluator {
   // caller-provided arena is used for evaluation temporaries.
   absl::StatusOr<EvaluationResultT> Evaluate(
       ::google::api::expr::runtime::CelExpression const* expression_plan,
-      const ActivationT& activation, google::protobuf::Arena* arena);
+      const ActivationT& activation, google::protobuf::Arena* arena,
+      PendingAnnotations pendingAnnotations = {});
 
  private:
-  // The body of Evaluate. Kept separate so Evaluate can resolve the
-  // annotations the expression staged once it knows whether it succeeded.
+  // The body of Evaluate. Kept separate so Evaluate can tell the family
+  // whether the evaluation succeeded.
   static absl::StatusOr<EvaluationResultT> EvaluateChecked(
       const ::google::api::expr::runtime::CelExpression* expression_plan,
       const ActivationT& activation, google::protobuf::Arena* arena);

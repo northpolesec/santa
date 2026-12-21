@@ -254,7 +254,8 @@ Choose your rule type based on what you're protecting:
 When an FAA rule blocks access to a file, the user will be presented with a block notification dialog. On this dialog a
 button can be displayed which will take the user to a page with more information about that event. For the button to
 appear you must populate the `EventDetailURL` field, either at the top-level of the configuration or in an individual
-rule. This URL can contain placeholders, which will be populated at runtime; the supported placeholders are:
+rule. This URL can contain placeholders, which will be populated at runtime. A placeholder with no value is replaced
+with an empty string. The supported placeholders are:
 
 | Placeholder         | Description                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |

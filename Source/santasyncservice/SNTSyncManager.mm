@@ -33,19 +33,15 @@
 #import "Source/common/SNTXPCBundleServiceInterface.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #import "Source/santasyncservice/SNTPushClientFCM.h"
-#import "Source/santasyncservice/SNTPushClientNATS.h"
 #import "Source/santasyncservice/SNTPushNotifications.h"
-#import "Source/santasyncservice/SNTSantaCommandHandler.h"
-#import "Source/santasyncservice/SNTSyncCommands.h"
 #import "Source/santasyncservice/SNTSyncConfigBundle.h"
 #import "Source/santasyncservice/SNTSyncEventUpload.h"
 #import "Source/santasyncservice/SNTSyncLogging.h"
 #import "Source/santasyncservice/SNTSyncPostflight.h"
 #import "Source/santasyncservice/SNTSyncPreflight.h"
-#import "Source/santasyncservice/SNTSyncPublishMetrics.h"
 #import "Source/santasyncservice/SNTSyncRuleDownload.h"
-#import "Source/santasyncservice/SNTSyncSignalUpload.h"
 #import "Source/santasyncservice/SNTSyncState.h"
+#import "Source/santasyncservice/SyncV2.h"
 #include "absl/cleanup/cleanup.h"
 
 static const uint8_t kMaxEnqueuedSyncs = 2;
@@ -58,10 +54,10 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 @property(nonatomic, readonly) dispatch_queue_t syncQueue;
 @property(nonatomic, readonly) dispatch_semaphore_t syncLimiter;
 
-// Serial queue for out-of-band event uploads (NATS EventUpload command). Kept
-// separate from syncQueue so uploads can't starve regular syncs, and serial so a
-// single command carrying many paths processes them one at a time instead of
-// fanning out into concurrent bundle-service connections and sync POSTs.
+// Serial queue for out-of-band event uploads the sync server asks for. Kept
+// separate from syncQueue so uploads can't starve regular syncs, and serial so
+// the paths of one request are processed one at a time instead of fanning out
+// into concurrent bundle-service connections and sync POSTs.
 @property(nonatomic, readonly) dispatch_queue_t eventUploadQueue;
 
 // Serial queue for the end-of-sync command drain. The drain can block for a long
@@ -83,10 +79,6 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
 // If set, push notifications are being used.
 @property id<SNTPushNotificationsClientDelegate> pushNotifications;
-
-// Transport-agnostic command execution shared with the NATS push client. Used
-// by the end-of-sync command drain stage.
-@property(nonatomic) SNTSantaCommandHandler* commandHandler;
 
 @property NSUInteger eventBatchSize;
 
@@ -154,8 +146,6 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
     _commandsQueue =
         dispatch_queue_create("com.northpolesec.santa.syncservice.commands", DISPATCH_QUEUE_SERIAL);
 
-    _commandHandler = [[SNTSantaCommandHandler alloc] initWithSyncDelegate:self];
-
     _eventBatchSize = kDefaultEventBatchSize;
     _metricsQueue = dispatch_queue_create_with_target(
         "com.northpolesec.santa.syncservice.metrics", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
@@ -200,8 +190,8 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
   // Run on syncQueue so this out-of-band upload can't overlap a scheduled
   // sync's signalupload stage. Both paths read the pending set from the DB at
-  // upload time via [p sync], so whichever runs first uploads and deletes the
-  // rows and the other finds nothing pending — the server never receives
+  // upload time, so whichever runs first uploads and deletes the rows and the
+  // other finds nothing pending — the server never receives
   // duplicates. The passed-in reports just signal that there is work to do;
   // they are already persisted in the DB.
   dispatch_async(self.syncQueue, ^() {
@@ -221,8 +211,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
       return;
     }
 
-    SNTSyncSignalUpload* p = [[SNTSyncSignalUpload alloc] initWithState:syncState];
-    BOOL success = [p sync];
+    BOOL success = santa::syncv2::UploadSignalReports(syncState);
     if (success) {
       LOGD(@"Signal report upload complete");
     } else {
@@ -278,8 +267,8 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
     reply(SNTPushNotificationStatusDisconnected);
     return;
   }
-  // Check if using NATS push client
-  if ([self.pushNotifications isKindOfClass:[SNTPushClientNATS class]]) {
+  // Any connected push client other than FCM is the sync v2 (NATS) client.
+  if (![self.pushNotifications isKindOfClass:[SNTPushClientFCM class]]) {
     reply(SNTPushNotificationStatusConnectedNATS);
     return;
   }
@@ -287,12 +276,11 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 }
 
 - (void)pushNotificationServerAddress:(void (^)(NSString*))reply {
-  // Only return server address if using NATS and connected
-  if ([self.pushNotifications isKindOfClass:[SNTPushClientNATS class]] &&
-      self.pushNotifications.isConnected) {
-    SNTPushClientNATS* natsClient = (SNTPushClientNATS*)self.pushNotifications;
-    NSString* serverAddress = natsClient.pushServer;
-    reply(serverAddress);
+  // Only return server address if using a client other than FCM and connected
+  if (![self.pushNotifications isKindOfClass:[SNTPushClientFCM class]] &&
+      self.pushNotifications.isConnected &&
+      [self.pushNotifications respondsToSelector:@selector(pushServer)]) {
+    reply(self.pushNotifications.pushServer);
     return;
   }
   reply(nil);
@@ -331,8 +319,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
       if (reply) reply(NO);
       return;
     }
-    SNTSyncPublishMetrics* p = [[SNTSyncPublishMetrics alloc] initWithState:syncState];
-    BOOL success = [p publishMetrics:metrics];
+    BOOL success = santa::syncv2::PublishMetrics(syncState, metrics);
     if (success) {
       LOGD(@"Publish metrics complete");
     } else {
@@ -658,19 +645,17 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
       // Check kill switch — respect explicit admin disable
       if ([[SNTConfigurator configurator] enablePushNotifications]) {
         LOGI(@"Creating NATS push client after successful sync v2 preflight");
-        self.pushNotifications = [[SNTPushClientNATS alloc] initWithSyncDelegate:self];
+        self.pushNotifications = santa::syncv2::CreatePushClient(self);
       }
     } else if (!syncState.isSyncV2 && self.pushNotifications &&
-               [self.pushNotifications isKindOfClass:[SNTPushClientNATS class]]) {
-      // Token chain no longer valid — tear down NATS client.
-      // Disconnect so the C-level connection and its threads are destroyed;
-      // releasing the client alone would leave them running. NATS callbacks
-      // that arrive afterwards see a nil client and return.
-      // disconnectWithCompletion: dispatches async onto connectionQueue and the
-      // block's implicit capture of self (the NATS client) keeps it alive until
-      // cleanup completes.
+               ![self.pushNotifications isKindOfClass:[SNTPushClientFCM class]]) {
+      // Token chain no longer valid — tear down the sync v2 push client.
+      // Disconnect before releasing it; releasing the client alone can leave
+      // its connection running.
       LOGI(@"Sync v2 no longer active, tearing down NATS push client");
-      [(SNTPushClientNATS*)self.pushNotifications disconnectWithCompletion:nil];
+      if ([self.pushNotifications respondsToSelector:@selector(disconnectWithCompletion:)]) {
+        [self.pushNotifications disconnectWithCompletion:nil];
+      }
       self.pushNotifications = nil;
     }
 
@@ -748,8 +733,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   }
 
   SLOGD(@"Signal upload starting");
-  SNTSyncSignalUpload* p = [[SNTSyncSignalUpload alloc] initWithState:syncState];
-  if ([p sync]) {
+  if (santa::syncv2::UploadSignalReports(syncState)) {
     SLOGD(@"Signal upload complete");
   } else {
     // Best-effort: pending reports remain in the DB and are retried on the next sync.
@@ -802,9 +786,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
   dispatch_async(self.commandsQueue, ^{
     LOGD(@"Commands starting");
-    SNTSyncCommands* p = [[SNTSyncCommands alloc] initWithState:syncState
-                                                 commandHandler:self.commandHandler];
-    if ([p sync]) {
+    if (santa::syncv2::DrainCommands(syncState, self)) {
       LOGD(@"Commands complete");
     } else {
       LOGE(@"Commands failed; queued commands will be retried on next sync");
@@ -903,12 +885,28 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
     SLOGD(@"%@", line);
   };
 
+  // Workshop serves only sync v2, at the same paths as sync v1. A build without sync v2 would
+  // send it v1 requests and read its v2 replies as v1, so it must not sync with Workshop at all.
+  if (!santa::syncv2::Supported() && santa::IsDomainPinned(syncState.syncBaseURL)) {
+    NSString* msg = [NSString
+        stringWithFormat:@"This build of Santa has no sync v2, so it can't sync with Workshop (%@)",
+                         syncState.syncBaseURL.host];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+      LOGE(@"%@", msg);
+    });
+    LogSyncMessage(OS_LOG_TYPE_ERROR, msg);
+    if (status) *status = SNTSyncStatusTypeSyncV2Unsupported;
+    return nil;
+  }
+
   // Ask the daemon to determine if sync v2 is enabled. Sync v2 will be enabled
-  // if a pinned domain is configured or if a valid push token chain is present.
+  // if a pinned domain is configured or if a valid push token chain is present,
+  // and if this build includes sync v2.
   // The push token chain is stored in the sync state which is not accessible
   // from the syncservice process.
   [[self.daemonConn synchronousRemoteObjectProxy] isSyncV2Enabled:^(BOOL reply) {
-    syncState.isSyncV2 = reply;
+    syncState.isSyncV2 = reply && santa::syncv2::Supported();
   }];
 
   // Configure server auth
@@ -922,9 +920,9 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
     authURLSession.serverRootsPemData = [config syncServerAuthRootsData];
   }
 
-// Force sync v2 via compile-time define
+// Force sync v2 via compile-time define, if this build includes sync v2
 #ifdef SANTA_FORCE_SYNC_V2
-  syncState.isSyncV2 = YES;
+  syncState.isSyncV2 = santa::syncv2::Supported();
 #endif
 
   SLOGD(@"Using sync protocol version: %d", syncState.isSyncV2 ? 2 : 1);

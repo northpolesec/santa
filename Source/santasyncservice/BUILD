@@ -17,73 +17,24 @@ objc_library(
 objc_library(
     name = "SNTPushNotifications",
     hdrs = ["SNTPushNotifications.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:MOLXPCConnection",
     ],
 )
 
 objc_library(
-    name = "SNTSantaCommandHandler",
-    srcs = [
-        "SNTSantaCommandHandler.mm",
-        "SNTSantaCommandHandler+AIAccountInventory.mm",
-        "SNTSantaCommandHandler+BinaryUpload.mm",
-        "SNTSantaCommandHandler+EventUpload.mm",
-        "SNTSantaCommandHandler+Kill.mm",
-        "SNTSantaCommandHandler+PackageInventory.mm",
-    ],
-    hdrs = [
-        "SNTSantaCommandHandler.h",
-        "SNTSantaCommandHandler+AIAccountInventory.h",
-        "SNTSantaCommandHandler+BinaryUpload.h",
-        "SNTSantaCommandHandler+EventUpload.h",
-        "SNTSantaCommandHandler+Kill.h",
-        "SNTSantaCommandHandler+PackageInventory.h",
-    ],
-    deps = [
-        ":SNTPushNotifications",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTKillCommand",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTXPCControlInterface",
-        "//Source/common:String",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@protobuf",
-    ],
-)
-
-objc_library(
-    name = "NATS_lib",
-    srcs = [
-        "SNTPushClientNATS.mm",
-        "SNTPushClientNATS+Commands.mm",
-    ],
-    hdrs = [
-        "SNTPushClientNATS.h",
-        "SNTPushClientNATS+Commands.h",
-    ],
-    deps = [
-        ":SNTPushNotifications",
-        ":SNTSantaCommandHandler",
-        ":SNTSyncState",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTSyncConstants",
-        "//Source/common:SNTSystemInfo",
-        "//Source/common:SNTXPCControlInterface",
-        "//Source/common:String",
-        "@abseil-cpp//absl/cleanup:cleanup",
-        "@nats_c//:nats",
-        "@northpolesec_protos//commands:v1_cc_proto",
-    ],
+    name = "SyncV2",
+    hdrs = ["SyncV2.h"],
+    visibility = ["//:santa_package_group"],
+    deps = ["//Source/common:SNTCommonEnums"],
 )
 
 objc_library(
     name = "SNTSyncState",
     srcs = ["SNTSyncState.mm"],
     hdrs = ["SNTSyncState.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTExportConfiguration",
@@ -119,6 +70,7 @@ santa_unit_test(
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigBundle",
         "//Source/common:SNTModeTransition",
+        "//Source/common:SNTProcessAnnotator",
         "//Source/common:SNTTemporaryAdminPolicy",
         "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
@@ -135,6 +87,7 @@ objc_library(
     name = "SNTSyncLogging",
     srcs = ["SNTSyncLogging.mm"],
     hdrs = ["SNTSyncLogging.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         ":broadcaster_lib",
         "//Source/common:SNTLogging",
@@ -149,6 +102,7 @@ objc_library(
         ":store_json_uploads": ["SANTA_STORE_SYNC_JSON"],
         "//conditions:default": [],
     }),
+    visibility = ["//:santa_package_group"],
     deps = [
         ":SNTSyncLogging",
         ":SNTSyncState",
@@ -177,53 +131,60 @@ objc_library(
 )
 
 objc_library(
-    name = "ProtoTraits",
-    hdrs = ["ProtoTraits.h"],
+    name = "SyncV1",
+    hdrs = ["SyncV1.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
+        "//Source/common:SNTCommonEnums",
         "@northpolesec_protos//sync:v1_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
+    ],
+)
+
+objc_library(
+    name = "SNTDownloadedRuleSets",
+    srcs = ["SNTDownloadedRuleSets.mm"],
+    hdrs = ["SNTDownloadedRuleSets.h"],
+)
+
+objc_library(
+    name = "SNTSyncRuleDownloadImpl",
+    hdrs = [
+        "SNTSyncRuleDownload.h",
+        "SNTSyncRuleDownloadImpl.h",
+    ],
+    visibility = ["//:santa_package_group"],
+    deps = [
+        ":SNTDownloadedRuleSets",
+        ":SNTPushNotificationsTracker",
+        ":SNTSyncLogging",
+        ":SNTSyncStage",
+        ":SNTSyncState",
+        ":SyncV1",
+        "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTLogging",
+        "//Source/common:SNTRule",
+        "//Source/common:SNTSyncConstants",
+        "//Source/common:String",
     ],
 )
 
 objc_library(
     name = "SNTSyncRuleDownload",
     srcs = ["SNTSyncRuleDownload.mm"],
-    hdrs = ["SNTSyncRuleDownload.h"],
     deps = [
-        ":ProtoTraits",
+        ":SNTDownloadedRuleSets",
         ":SNTPushNotificationsTracker",
         ":SNTSyncConfigBundle",
         ":SNTSyncLogging",
-        ":SNTSyncStage",
+        ":SNTSyncRuleDownloadImpl",
         ":SNTSyncState",
+        ":SyncV1",
+        ":SyncV2",
+        "//Source/common:MOLXPCConnection",
         "//Source/common:SNTCommonEnums",
-        "//Source/common:SNTFileAccessRule",
-        "//Source/common:SNTNetworkFlowRule",
-        "//Source/common:SNTRule",
-        "//Source/common:SNTSignal",
         "//Source/common:SNTSyncConstants",
         "//Source/common:SNTXPCControlInterface",
-        "//Source/common:String",
-        "//Source/common/faa:WatchItemPolicy",
-        "//Source/common/faa:WatchItems",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-        "@santanetd//src/santanetd:NetworkFlowRuleValidator",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTSyncRuleDownloadTest",
-    srcs = [
-        "SNTSyncRuleDownloadTest.mm",
-    ],
-    deps = [
-        ":SNTSyncRuleDownload",
-        "//Source/common:SNTFileAccessRule",
-        "//Source/common:SNTNetworkFlowRule",
-        "//Source/common:TestUtils",
-        "//Source/common/faa:WatchItemPolicy",
-        "//Source/common/faa:WatchItems",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
+        "@santa_internal//santasyncservice:SyncV2",
     ],
 )
 
@@ -233,7 +194,6 @@ objc_library(
     hdrs = ["SNTPushClientFCM.h"],
     deps = [
         ":FCM_lib",
-        ":NATS_lib",
         ":SNTPushNotifications",
         ":SNTPushNotificationsTracker",
         ":SNTSyncState",
@@ -245,29 +205,64 @@ objc_library(
 )
 
 objc_library(
-    name = "SNTSyncPreflight",
-    srcs = ["SNTSyncPreflight.mm"],
-    hdrs = ["SNTSyncPreflight.h"],
+    name = "SNTSyncPreflightImpl",
+    hdrs = [
+        "SNTSyncPreflight.h",
+        "SNTSyncPreflightImpl.h",
+    ],
+    visibility = ["//:santa_package_group"],
     deps = [
-        ":ProtoTraits",
         ":SNTSyncConfigBundle",
         ":SNTSyncLogging",
         ":SNTSyncStage",
         ":SNTSyncState",
+        ":SyncV1",
         "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTCELFallbackRule",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTExportConfiguration",
+        "//Source/common:SNTCommonEnums",
         "//Source/common:SNTLogging",
-        "//Source/common:SNTModeTransition",
         "//Source/common:SNTSIPStatus",
         "//Source/common:SNTSyncConstants",
         "//Source/common:SNTSystemInfo",
-        "//Source/common:SNTTemporaryAdminPolicy",
         "//Source/common:SNTXPCControlInterface",
         "//Source/common:String",
-        "//Source/common/ne:SNTSyncNetworkExtensionSettings",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
+        "@protobuf//src/google/protobuf/json",
+    ],
+)
+
+objc_library(
+    name = "SNTSyncPreflight",
+    srcs = ["SNTSyncPreflight.mm"],
+    deps = [
+        ":SNTSyncLogging",
+        ":SNTSyncPreflightImpl",
+        ":SNTSyncState",
+        ":SyncV1",
+        ":SyncV2",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTXPCControlInterface",
+        "@santa_internal//santasyncservice:SyncV2",
+    ],
+)
+
+# Header-only, so that santa_internal can instantiate the stage with its own
+# protocol family without depending on the SNTSyncPostflight target.
+objc_library(
+    name = "SNTSyncPostflightImpl",
+    hdrs = [
+        "SNTSyncPostflight.h",
+        "SNTSyncPostflightImpl.h",
+    ],
+    visibility = ["//:santa_package_group"],
+    deps = [
+        ":SNTSyncConfigBundle",
+        ":SNTSyncStage",
+        ":SNTSyncState",
+        ":SyncV1",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTLogging",
+        "//Source/common:SNTSyncConstants",
+        "//Source/common:SNTXPCControlInterface",
+        "//Source/common:String",
         "@protobuf//src/google/protobuf/json",
     ],
 )
@@ -275,35 +270,32 @@ objc_library(
 objc_library(
     name = "SNTSyncPostflight",
     srcs = ["SNTSyncPostflight.mm"],
-    hdrs = ["SNTSyncPostflight.h"],
     deps = [
-        ":ProtoTraits",
-        ":SNTSyncConfigBundle",
-        ":SNTSyncStage",
+        ":SNTSyncPostflightImpl",
         ":SNTSyncState",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTSyncConstants",
-        "//Source/common:SNTXPCControlInterface",
-        "//Source/common:String",
-        "@protobuf//src/google/protobuf/json",
+        ":SyncV1",
+        ":SyncV2",
+        "@santa_internal//santasyncservice:SyncV2",
     ],
 )
 
 objc_library(
-    name = "SNTSyncEventUpload",
-    srcs = ["SNTSyncEventUpload.mm"],
-    hdrs = ["SNTSyncEventUpload.h"],
+    name = "SNTSyncEventUploadImpl",
+    hdrs = [
+        "SNTSyncEventUpload.h",
+        "SNTSyncEventUploadImpl.h",
+    ],
+    visibility = ["//:santa_package_group"],
     deps = [
-        ":ProtoTraits",
         ":SNTSyncLogging",
         ":SNTSyncStage",
         ":SNTSyncState",
+        ":SyncV1",
         "//Source/common:EncodeEntitlements",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
-        "//Source/common:SNTFileInfo",
         "//Source/common:SNTLogging",
         "//Source/common:SNTStoredEvent",
         "//Source/common:SNTStoredExecutionEvent",
@@ -314,61 +306,23 @@ objc_library(
         "//Source/common:SNTStoredTemporaryAdminModeAuditEvent",
         "//Source/common:SNTStoredTemporaryMonitorModeAuditEvent",
         "//Source/common:SNTStoredUSBMountEvent",
-        "//Source/common:SNTSyncConstants",
         "//Source/common:SNTXPCControlInterface",
         "//Source/common:String",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
         "@protobuf//src/google/protobuf/json",
     ],
 )
 
 objc_library(
-    name = "SNTSyncPublishMetrics",
-    srcs = ["SNTSyncPublishMetrics.mm"],
-    hdrs = ["SNTSyncPublishMetrics.h"],
+    name = "SNTSyncEventUpload",
+    srcs = ["SNTSyncEventUpload.mm"],
     deps = [
-        ":SNTSyncLogging",
-        ":SNTSyncStage",
+        ":SNTSyncEventUploadImpl",
         ":SNTSyncState",
-        "//Source/common:SNTLogging",
-        "//Source/common:SNTMetricSet",
-        "//Source/common:String",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-        "@protobuf//src/google/protobuf/json",
-    ],
-)
-
-objc_library(
-    name = "SNTSyncCommands",
-    srcs = ["SNTSyncCommands.mm"],
-    hdrs = ["SNTSyncCommands.h"],
-    deps = [
-        ":SNTSantaCommandHandler",
-        ":SNTSyncLogging",
-        ":SNTSyncStage",
-        ":SNTSyncState",
-        "//Source/common:String",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-        "@protobuf",
-    ],
-)
-
-objc_library(
-    name = "SNTSyncSignalUpload",
-    srcs = ["SNTSyncSignalUpload.mm"],
-    hdrs = ["SNTSyncSignalUpload.h"],
-    deps = [
-        ":SNTSyncLogging",
-        ":SNTSyncStage",
-        ":SNTSyncState",
+        ":SyncV1",
+        ":SyncV2",
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTXPCControlInterface",
-        "//Source/common:String",
-        "@northpolesec_protos//common:signals_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-        "@protobuf",
-        "@protobuf//src/google/protobuf/json",
+        "@santa_internal//santasyncservice:SyncV2",
     ],
 )
 
@@ -377,21 +331,18 @@ objc_library(
     srcs = ["SNTSyncManager.mm"],
     hdrs = ["SNTSyncManager.h"],
     sdk_frameworks = ["Network"],
+    visibility = ["//:santa_package_group"],
     deps = [
-        ":NATS_lib",
         ":SNTPushClientFCM",
         ":SNTPushNotifications",
-        ":SNTSantaCommandHandler",
-        ":SNTSyncCommands",
         ":SNTSyncConfigBundle",
         ":SNTSyncEventUpload",
         ":SNTSyncLogging",
         ":SNTSyncPostflight",
         ":SNTSyncPreflight",
-        ":SNTSyncPublishMetrics",
         ":SNTSyncRuleDownload",
-        ":SNTSyncSignalUpload",
         ":SNTSyncState",
+        ":SyncV2",
         "//Source/common:MOLAuthenticatingURLSession",
         "//Source/common:MOLXPCConnection",
         "//Source/common:NKeyTokenValidator",
@@ -405,6 +356,7 @@ objc_library(
         "//Source/common:SNTXPCBundleServiceInterface",
         "//Source/common:SNTXPCControlInterface",
         "@abseil-cpp//absl/cleanup:cleanup",
+        "@santa_internal//santasyncservice:SyncV2",
     ],
 )
 
@@ -414,39 +366,37 @@ objc_library(
     sdk_frameworks = ["Network"],
     deps = [
         ":FCM_lib",
-        ":NATS_lib",
-        ":ProtoTraits",
         ":SNTPushClientFCM",
         ":SNTPushNotifications",
         ":SNTPushNotificationsTracker",
-        ":SNTSantaCommandHandler",
-        ":SNTSyncCommands",
         ":SNTSyncConfigBundle",
         ":SNTSyncEventUpload",
         ":SNTSyncLogging",
         ":SNTSyncManager",
         ":SNTSyncPostflight",
         ":SNTSyncPreflight",
-        ":SNTSyncPublishMetrics",
         ":SNTSyncRuleDownload",
-        ":SNTSyncSignalUpload",
         ":SNTSyncStage",
         ":SNTSyncState",
         ":broadcaster_lib",
     ],
 )
 
-santa_unit_test(
-    name = "SNTSyncTest",
+# The sync stage tests, as a library so santa_internal can subclass SNTSyncTest
+# and run them again in its own test bundle.
+objc_library(
+    name = "SNTSyncTestLib",
+    testonly = 1,
     srcs = ["SNTSyncTest.mm"],
-    resources = glob([
+    hdrs = ["SNTSyncTest.h"],
+    data = glob([
         "testdata/*.json",
         "testdata/*.plist",
     ]),
     sdk_dylibs = ["libz"],
+    visibility = ["//:santa_package_group"],
     deps = [
         ":FCM_lib",
-        ":NATS_lib",
         ":SNTPushClientFCM",
         ":SNTPushNotificationsTracker",
         ":SNTSyncConfigBundle",
@@ -455,9 +405,7 @@ santa_unit_test(
         ":SNTSyncManager",
         ":SNTSyncPostflight",
         ":SNTSyncPreflight",
-        ":SNTSyncPublishMetrics",
         ":SNTSyncRuleDownload",
-        ":SNTSyncSignalUpload",
         ":SNTSyncStage",
         ":SNTSyncState",
         ":broadcaster_lib",
@@ -498,11 +446,12 @@ santa_unit_test(
         "//Source/common:String",
         "//Source/common/ne:SNTSyncNetworkExtensionSettings",
         "@OCMock",
-        "@abseil-cpp//absl/cleanup:cleanup",
-        "@northpolesec_protos//sync:v1_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-        "@protobuf//src/google/protobuf/json",
     ],
+)
+
+santa_unit_test(
+    name = "SNTSyncTest",
+    deps = [":SNTSyncTestLib"],
 )
 
 santa_unit_test(
@@ -511,7 +460,6 @@ santa_unit_test(
     sdk_dylibs = ["libz"],
     deps = [
         ":FCM_lib",
-        ":NATS_lib",
         ":SNTPushClientFCM",
         ":SNTPushNotificationsTracker",
         ":SNTSyncConfigBundle",
@@ -520,11 +468,10 @@ santa_unit_test(
         ":SNTSyncManager",
         ":SNTSyncPostflight",
         ":SNTSyncPreflight",
-        ":SNTSyncPublishMetrics",
         ":SNTSyncRuleDownload",
-        ":SNTSyncSignalUpload",
         ":SNTSyncStage",
         ":SNTSyncState",
+        ":SyncV2",
         ":broadcaster_lib",
         "//Source/common:EncodeEntitlements",
         "//Source/common:MOLAuthenticatingURLSession",
@@ -563,9 +510,7 @@ santa_unit_test(
         "@OCMock",
         "@abseil-cpp//absl/cleanup:cleanup",
         "@northpolesec_protos//sync:v1_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
         "@protobuf//src/google/protobuf/json",
-        "@santanetd//src/santanetd:NetworkFlowRuleValidator",
     ],
 )
 
@@ -573,6 +518,7 @@ objc_library(
     name = "broadcaster_lib",
     srcs = ["SNTSyncBroadcaster.mm"],
     hdrs = ["SNTSyncBroadcaster.h"],
+    visibility = ["//:santa_package_group"],
     deps = [
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTXPCSyncServiceInterface",
@@ -620,100 +566,6 @@ macos_command_line_application(
 )
 
 santa_unit_test(
-    name = "SNTSantaCommandHandlerTest",
-    srcs = ["SNTSantaCommandHandlerTest.mm"],
-    deps = [
-        ":SNTPushNotifications",
-        ":SNTSantaCommandHandler",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTXPCControlInterface",
-        "@OCMock",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@protobuf",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTSyncCommandsTest",
-    srcs = ["SNTSyncCommandsTest.mm"],
-    deps = [
-        ":SNTPushNotifications",
-        ":SNTSantaCommandHandler",
-        ":SNTSyncCommands",
-        ":SNTSyncState",
-        "//Source/common:MOLXPCConnection",
-        "//Source/common:SNTConfigurator",
-        "@OCMock",
-        "@northpolesec_protos//commands:v1_cc_proto",
-        "@northpolesec_protos//syncv2:v2_cc_proto",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTPushClientNATSTest",
-    srcs = ["SNTPushClientNATSTest.mm"],
-    deps = [
-        ":NATS_lib",
-        ":SNTSyncState",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTSyncConstants",
-        "//Source/common:SNTSystemInfo",
-        "@OCMock",
-        "@boringssl//:crypto",
-        "@northpolesec_protos//commands:v1_cc_proto",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTPushClientNATSCommandTest",
-    srcs = ["SNTPushClientNATSCommandTest.mm"],
-    deps = [
-        ":NATS_lib",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTSyncConstants",
-        "@OCMock",
-        "@northpolesec_protos//commands:v1_cc_proto",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTPushClientNATSIntegrationTest",
-    srcs = ["SNTPushClientNATSIntegrationTest.mm"],
-    env = {
-        "NATS_INTEGRATION_TEST": "1",
-        "SANTA_NATS_DISABLE_TLS": "1",
-        "SANTA_NATS_DISABLE_DOMAIN_SUFFIX": "1",
-    },
-    tags = ["manual"],  # Only run when explicitly requested
-    deps = [
-        ":NATS_lib",
-        ":SNTSyncState",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTSyncConstants",
-        "@OCMock",
-        "@nats_c//:nats",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTPushClientNATSConnectionTest",
-    srcs = ["SNTPushClientNATSConnectionTest.mm"],
-    env = {
-        "NATS_INTEGRATION_TEST": "1",
-        "SANTA_NATS_DISABLE_TLS": "1",
-        "SANTA_NATS_DISABLE_DOMAIN_SUFFIX": "1",
-    },
-    tags = ["manual"],  # Only run when explicitly requested
-    deps = [
-        ":NATS_lib",
-        "//Source/common:SNTConfigurator",
-        "@OCMock",
-        "@nats_c//:nats",
-    ],
-)
-
-santa_unit_test(
     name = "SNTSyncManagerNATSTest",
     srcs = ["SNTSyncManagerNATSTest.mm"],
     deps = [
@@ -727,15 +579,9 @@ santa_unit_test(
 test_suite(
     name = "unit_tests",
     tests = [
-        ":SNTPushClientNATSCommandTest",
-        ":SNTPushClientNATSConnectionTest",
-        ":SNTPushClientNATSTest",
-        ":SNTSantaCommandHandlerTest",
-        ":SNTSyncCommandsTest",
         ":SNTSyncConfigBundleTest",
         ":SNTSyncManagerNATSTest",
         ":SNTSyncManagerTest",
-        ":SNTSyncRuleDownloadTest",
         ":SNTSyncTest",
     ],
     visibility = ["//:santa_package_group"],

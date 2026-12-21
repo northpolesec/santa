@@ -16,8 +16,7 @@
 
 @class SNTNetworkFlowRule;
 
-/// Action applied to network flows that match no NetworkFlowRule. Values mirror
-/// pbv2::NetworkFlowDefaultAction (see NetworkFlowDefaultActionFromProto in SNTSyncPreflight).
+/// Action applied to network flows that match no network flow rule.
 typedef NS_ENUM(NSInteger, SNTNetworkFlowDefaultAction) {
   SNTNetworkFlowDefaultActionUnspecified = 0,
   SNTNetworkFlowDefaultActionAllow = 1,

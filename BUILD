@@ -71,7 +71,10 @@ config_setting(
 
 package_group(
     name = "santa_package_group",
-    packages = ["//..."],
+    packages = [
+        "//...",
+        "@santa_internal//...",
+    ],
 )
 
 # The zsh completion is scraped from the help output of the santactl being
@@ -151,6 +154,7 @@ genrule(
         "Conf/Package/notarization_tool.sh",
         "Conf/Package/package.sh",
         "Conf/Package/package_and_sign.sh",
+        "helper.bzl",
         "Conf/Package/postinstall",
         "Conf/Package/preinstall",
         "Conf/Package/migration.sh",
@@ -178,6 +182,8 @@ genrule(
           cp -H $${SRC} $(@D)/conf/
         fi
       done
+
+      cp -H $(location helper.bzl) $(@D)/conf/
 
       # Gather together the dSYMs. Throw an error if no dSYMs were found
       for SRC in $(SRCS); do
@@ -260,10 +266,12 @@ test_suite(
     tests = [
         "//Source/common:unit_tests",
         "//Source/gui:unit_tests",
+        "//Source/santabundleservice:unit_tests",
         "//Source/santactl:unit_tests",
         "//Source/santad:unit_tests",
         "//Source/santametricservice:unit_tests",
         "//Source/santasyncservice:unit_tests",
+        "@santa_internal//:unit_tests",
         "@santanetd//src/santanetd:unit_tests",
 
         # Trigger a build of one-off utils. This won't run anything but helps ensure
@@ -279,6 +287,7 @@ refresh_compile_commands(
     # code.
     targets = {
         "//Source/...": "",
+        "@santa_internal//...": "",
         "@santanetd//src/...": "",
     },
 )

@@ -1,7 +1,8 @@
 #!/bin/bash
 #
-# Checks that every santa_unit_test target is included in the top-level
-# //:unit_tests test_suite (directly or transitively).
+# Checks that every santa_unit_test target in the main repo and in the
+# santa_internal module is included in the top-level //:unit_tests test_suite
+# (directly or transitively).
 #
 # Uses bazel query to compare all macos_unit_test targets against those
 # reachable from //:unit_tests.
@@ -13,12 +14,14 @@ cd "$GIT_ROOT"
 
 # Tests that are intentionally excluded from //:unit_tests (e.g. integration tests).
 EXCLUDED=(
-  "//Source/santasyncservice:SNTPushClientNATSIntegrationTest"
+  "@santa_internal//santasyncservice:SNTPushClientNATSIntegrationTest"
+  # Perf test with no time gate; numbers are only meaningful with -c opt.
+  "//Source/common/processtree/annotations:ConfiguredAnnotatorPerfTest"
 )
 
 echo "Checking for unit tests missing from //:unit_tests..."
 
-all_tests=$(bazel query 'kind("macos_unit_test rule", //...)' 2>/dev/null | sort)
+all_tests=$(bazel query 'kind("macos_unit_test rule", //... + @santa_internal//...)' 2>/dev/null | sort)
 suite_tests=$(bazel query 'tests(//:unit_tests)' 2>/dev/null | sort)
 
 missing=$(comm -23 <(echo "$all_tests") <(echo "$suite_tests"))

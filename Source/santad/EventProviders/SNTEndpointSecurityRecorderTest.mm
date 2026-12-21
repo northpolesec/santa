@@ -680,6 +680,44 @@ constexpr const char* kFilteredPrefix = "/foo/matches/";
                disposition:EventDisposition::kProcessed];
 }
 
+- (void)testHandleMessageTruncatedTarget {
+  static es_file_t truncatedMissesRegex = MakeESFile("/bar/misses");
+  truncatedMissesRegex.path_truncated = true;
+  static es_file_t truncatedFiltered = MakeESFile("/foo/matches/filtered");
+  truncatedFiltered.path_truncated = true;
+  static es_file_t truncatedDir = MakeESFile("/bar");
+  truncatedDir.path_truncated = true;
+
+  // CLOSE: truncated target misses the regex
+  [self
+      checkFileChangeEvent:^(es_message_t* esMsg, std::shared_ptr<PrefixTree<Unit>> prefixTree) {
+        esMsg->event_type = ES_EVENT_TYPE_NOTIFY_CLOSE;
+        esMsg->event.close.modified = true;
+        esMsg->event.close.target = &truncatedMissesRegex;
+      }
+               disposition:EventDisposition::kProcessed];
+
+  // UNLINK: truncated target matches a filtered prefix
+  [self
+      checkFileChangeEvent:^(es_message_t* esMsg, std::shared_ptr<PrefixTree<Unit>> prefixTree) {
+        esMsg->event_type = ES_EVENT_TYPE_NOTIFY_UNLINK;
+        esMsg->event.unlink.target = &truncatedFiltered;
+        prefixTree->InsertPrefix(kFilteredPrefix, Unit{});
+      }
+               disposition:EventDisposition::kProcessed];
+
+  // RENAME: source misses the regex, destination dir is truncated
+  [self
+      checkFileChangeEvent:^(es_message_t* esMsg, std::shared_ptr<PrefixTree<Unit>> prefixTree) {
+        esMsg->event_type = ES_EVENT_TYPE_NOTIFY_RENAME;
+        esMsg->event.rename.source = &targetFileMissesRegex;
+        esMsg->event.rename.destination_type = ES_DESTINATION_TYPE_NEW_PATH;
+        esMsg->event.rename.destination.new_path.dir = &truncatedDir;
+        esMsg->event.rename.destination.new_path.filename = MakeESStringToken("misses_new");
+      }
+               disposition:EventDisposition::kProcessed];
+}
+
 // When NOTIFY_EXEC arrives for a held execution, logging is skipped because the
 // execution controller logs it once the hold resolves. `marked` is whether the
 // exec target was marked as a held execution.
@@ -921,7 +959,7 @@ static const Pid kTokenTestPid = {.pid = 2, .pidversion = 2};
 typedef void (^TokenTestConfigBlock)(es_message_t* esMsg,
                                      std::shared_ptr<PrefixTree<Unit>> prefixTree);
 
-// ponytail: one test for each way the Recorder drops a message, so a filter
+// One test for each way the Recorder drops a message, so a filter
 // moved below attachProcessToken: fails here. The older tests assert only that
 // Enrich isn't called, which stays true either way. The exec test checks that
 // the token outlives the held-exec checks between attachProcessToken: and

@@ -20,6 +20,7 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/SNTProcessAnnotator.h"
 #import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 
 @interface SNTConfigBundle (Testing)
@@ -58,6 +59,7 @@
 @property NSNumber* reconcileNetworkExtension;
 @property NSArray<NSString*>* pushTokenChain;
 @property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSArray<SNTProcessAnnotator*>* processAnnotators;
 @property NSNumber* fullSyncInterval;
 @property NSNumber* pushNotificationsFullSyncInterval;
 @property NSNumber* clearSyncStateBeforeApply;
@@ -426,6 +428,47 @@
   [bundle pushNotificationsFullSyncInterval:^(NSUInteger val) {
     XCTFail(@"This shouldn't be called");
   }];
+}
+
+- (void)testProcessAnnotatorsSurviveBundleTransfer {
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
+  bundle.processAnnotators = @[ [[SNTProcessAnnotator alloc]
+      initWithName:@"session:{id}"
+        identities:@[ [SNTProcessAnnotator
+                       identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                  value:@"TEAM:agent"] ]
+       propagation:santa::ProcessAnnotatorPropagation::kForkAndExec
+            pidEnv:@"AGENT_PID"
+        decorators:@{@"id" : @"SESSION_ID"}] ];
+  for (NSArray* configured in @[ bundle.processAnnotators, @[] ]) {
+    bundle.processAnnotators = configured;
+    NSError* error;
+    NSData* data = [NSKeyedArchiver archivedDataWithRootObject:bundle
+                                         requiringSecureCoding:YES
+                                                         error:&error];
+    XCTAssertNil(error);
+    SNTConfigBundle* decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[SNTConfigBundle class]
+                                                                 fromData:data
+                                                                    error:&error];
+    XCTAssertNil(error);
+    __block BOOL called = NO;
+    [decoded processAnnotators:^(NSArray<SNTProcessAnnotator*>* values) {
+      called = YES;
+      XCTAssertEqual(values.count, configured.count);
+      if (configured.count) {
+        SNTProcessAnnotator* value = values.firstObject;
+        XCTAssertEqualObjects(value.name, @"session:{id}");
+        XCTAssertEqualObjects(value.identities,
+                              (@[ [SNTProcessAnnotator
+                                  identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                             value:@"TEAM:agent"] ]));
+        XCTAssertEqual(value.propagation, santa::ProcessAnnotatorPropagation::kForkAndExec);
+        XCTAssertEqualObjects(value.pidEnv, @"AGENT_PID");
+        XCTAssertEqualObjects(value.decorators, (@{@"id" : @"SESSION_ID"}));
+      }
+    }];
+    XCTAssertTrue(called, @"The daemon receives both configured and empty annotator lists");
+  }
 }
 
 - (void)testClearSyncStateBeforeApplyRoundTrips {

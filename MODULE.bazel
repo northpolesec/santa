@@ -21,7 +21,7 @@ bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
 bazel_dep(name = "protos", version = "1.0.1", repo_name = "northpolesec_protos")
 git_override(
     module_name = "protos",
-    commit = "5073669fd59488f31d207e5c8424af0a2940e12d",
+    commit = "8ec64542b3d9584674beff0f57de62b17dd24876",
     remote = "https://github.com/northpolesec/protos",
 )
 
@@ -48,6 +48,15 @@ bazel_dep(name = "sleigh", version = "1.0.0")
 local_path_override(
     module_name = "sleigh",
     path = "stubs/sleigh",
+)
+
+# Santa internal
+# By default, points to a stub that provides an empty implementation.
+# Maintainers can inject the real implementation at build time.
+bazel_dep(name = "santa_internal", version = "1.0.0")
+local_path_override(
+    module_name = "santa_internal",
+    path = "stubs/santa_internal",
 )
 
 # FMDB

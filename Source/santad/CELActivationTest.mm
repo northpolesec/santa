@@ -20,45 +20,28 @@
 #import <XCTest/XCTest.h>
 
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
+#import "Source/common/SNTProcessAnnotator.h"
 #include "Source/common/TestUtils.h"
 #include "Source/common/cel/Activation.h"
-#include "Source/common/cel/CELProtoTraits.h"
+#include "Source/common/cel/CELV1.h"
 #include "Source/common/cel/Evaluator.h"
 #include "Source/common/es/Message.h"
 #include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/common/processtree/SNTEndpointSecurityAdapter.h"
-#include "Source/common/processtree/annotations/cel.h"
+#include "Source/common/processtree/annotations/configured.h"
 #include "Source/common/processtree/process.h"
 #include "Source/common/processtree/process_tree_test_helpers.h"
-#include "absl/time/clock.h"
-#include "absl/time/time.h"
+#include "Source/santad/CELv2Engine.h"
 
 using santa::Message;
-using santa::santad::process_tree::CELAnnotator;
-using santa::santad::process_tree::CodeSigningInfo;
-using santa::santad::process_tree::Cred;
 using santa::santad::process_tree::Pid;
 using santa::santad::process_tree::ProcessTreeTestPeer;
-using santa::santad::process_tree::Program;
 
 namespace {
-
-// Lowercase-hex encode without going through the code under test.
-std::string HexEncode(const std::string& bytes) {
-  static const char kHexDigits[] = "0123456789abcdef";
-  std::string hex(bytes.size() * 2, '\0');
-  for (size_t i = 0; i < bytes.size(); i++) {
-    uint8_t b = static_cast<uint8_t>(bytes[i]);
-    hex[2 * i] = kHexDigits[b >> 4];
-    hex[2 * i + 1] = kHexDigits[b & 0x0f];
-  }
-  return hex;
-}
 
 // A distinctive CS_CDHASH_LEN-byte raw cdhash.
 std::string MakeRawCDHash() {
@@ -75,58 +58,6 @@ std::string MakeRawCDHash() {
 @end
 
 @implementation CELActivationTest
-
-// The process tree stores cdhash as raw bytes, but CEL exposes it as a hex
-// string. CreateCELActivationBlock must hex-encode at the boundary so existing
-// `ancestors[...].cdhash` rules keep matching.
-- (void)testAncestorCDHashExposedAsHex {
-  auto tree = std::make_shared<ProcessTreeTestPeer>(
-      std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>>{});
-  auto init = tree->InsertInit();
-
-  // Parent P: fork from init, then exec a code-signed binary whose cdhash is
-  // stored as raw bytes (the new tree representation).
-  Pid pPid = {.pid = 20, .pidversion = 1};
-  tree->HandleFork(1, init, pPid);
-
-  std::string rawCdhash = MakeRawCDHash();
-  std::string expectedHex = HexEncode(rawCdhash);
-
-  CodeSigningInfo cs;
-  cs.cdhash = rawCdhash;
-  cs.signing_id = "com.example.parent";
-  cs.team_id = "TEAMID1234";
-  cs.is_platform_binary = false;
-  Pid pExecPid = {.pid = 20, .pidversion = 2};
-  Program prog = {.executable = "/bin/parent", .arguments = {"/bin/parent"}, .code_signing = cs};
-  tree->HandleExec(2, **tree->Get(pPid), pExecPid, prog, (Cred){.uid = 0, .gid = 0});
-
-  // A child exec whose parent is P-after-exec drives the ancestors walk.
-  es_file_t childFile = MakeESFile("/bin/child");
-  es_process_t childProc = MakeESProcess(&childFile, MakeAuditToken(30, 1), MakeAuditToken(20, 2));
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &childProc);
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-
-  Message msg(mockESApi, &esMsg);
-  ActivationCallbackBlock block = santa::CreateCELActivationBlock(
-      msg, /*signingID=*/nil, /*teamID=*/nil, /*isPlatformBinary=*/NO, /*signingTime=*/nil,
-      /*secureSigningTime=*/nil, /*entitlements=*/nil, tree);
-
-  std::unique_ptr<::google::api::expr::runtime::BaseActivation> base = block(/*useV2=*/true);
-  // block(useV2=true) always builds a concrete Activation<true>, so this
-  // downcast is safe; the evaluator needs the concrete type.
-  auto* activation = static_cast<santa::cel::Activation<true>*>(base.get());
-
-  auto evaluator = santa::cel::Evaluator<true>::Create();
-  XCTAssertTrue(evaluator.ok());
-
-  std::string expr = "ancestors.exists(a, a.cdhash == '" + expectedHex + "')";
-  auto result = evaluator.value()->CompileAndEvaluate(expr, *activation);
-  XCTAssertTrue(result.ok());
-  XCTAssertEqual(result.value().value, santa::cel::CELProtoTraits<true>::ReturnValue::ALLOWLIST);
-}
 
 // The exec ingest path (InformFromESEvent) must store the ES cdhash as raw
 // bytes in the tree, not a hex string.
@@ -170,133 +101,67 @@ std::string MakeRawCDHash() {
   XCTAssertEqual(0, std::memcmp(stored.data(), rawCdhash.data(), CS_CDHASH_LEN));
 }
 
-// CreateCELActivationBlock hands `now` on to the activation it builds, which is
-// what lets santad hold every window evaluation to the minimum believable time.
-- (void)testCreateCELActivationBlockForwardsTheClock {
-  es_file_t file = MakeESFile("/bin/ls");
-  es_process_t proc = MakeESProcess(&file, MakeAuditToken(10, 1), MakeAuditToken(1, 1));
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-  Message msg(mockESApi, &esMsg);
-
-  absl::Time provided;
-  std::string parseErr;
-  XCTAssertTrue(absl::ParseTime(absl::RFC3339_full, "2026-01-07T12:00:00Z", &provided, &parseErr));
-
-  auto evaluator = santa::cel::Evaluator<true>::Create();
-  XCTAssertTrue(evaluator.ok());
-
-  ActivationCallbackBlock block = santa::CreateCELActivationBlock(
-      msg, /*signingID=*/nil, /*teamID=*/nil, /*isPlatformBinary=*/NO, /*signingTime=*/nil,
-      /*secureSigningTime=*/nil, /*entitlements=*/nil, /*processTree=*/nullptr,
-      [provided] { return provided; });
-  std::unique_ptr<::google::api::expr::runtime::BaseActivation> base = block(/*useV2=*/true);
-  // block(useV2=true) always builds a concrete Activation<true>, and the
-  // evaluator needs the concrete type.
-  auto* activation = static_cast<santa::cel::Activation<true>*>(base.get());
-
-  auto result = evaluator.value()->CompileAndEvaluate("now() == timestamp('2026-01-07T12:00:00Z')",
-                                                      *activation);
-  XCTAssertTrue(result.ok());
-  XCTAssertEqual(result.value().value, santa::cel::CELProtoTraits<true>::ReturnValue::ALLOWLIST);
-}
-
-// add_annotation() and has_annotation() end to end against a real process tree:
-// a rule on the tool stamps the annotation, and a fallback on a descendant's
-// exec sees it. This is the ancestor-walk replacement the functions exist for.
-// A {session} name expands to the tool's pid and pidversion, and descendants
-// inherit it like any other name.
-- (void)testAnnotationsAcrossTheProcessTree {
-  using ReturnValue = santa::cel::CELProtoTraits<true>::ReturnValue;
-
-  // No registered annotators: CEL annotations inherit through
-  // Annotator::Propagate, under the tree's write lock.
+- (void)testExecIngestKeepsOnlyConfiguredDecoratorVariables {
   auto tree = std::make_shared<ProcessTreeTestPeer>(
       std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>>{});
   auto init = tree->InsertInit();
+  tree->HandleFork(1, init, {.pid = 10, .pidversion = 1});
 
-  const Cred cred = {.uid = 0, .gid = 0};
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
+  SNTProcessAnnotator* annotator = [[SNTProcessAnnotator alloc]
+      initWithName:@"session:{session}"
+        identities:@[
+          @{@4 : @"abc123"},
+          [SNTProcessAnnotator identityWithKind:santa::ProcessAnnotatorIdentityKind::kSigningID
+                                          value:@"TEAM:agent"]
+        ]
+       propagation:santa::ProcessAnnotatorPropagation::kUnspecified
+            pidEnv:@"CLAUDE_PID"
+        decorators:@{@"session" : @"SESSION", @"long" : @"LONG"}];
+  santa::santad::process_tree::PublishProcessAnnotators(@[ annotator ]);
+  @try {
+    es_file_t file = MakeESFile("/bin/tool");
+    es_process_t proc = MakeESProcess(&file, MakeAuditToken(10, 1), MakeAuditToken(1, 1));
+    es_process_t target = MakeESProcess(&file, MakeAuditToken(10, 2), MakeAuditToken(10, 1));
+    es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_EXEC, &proc);
+    esMsg.mach_time = 100;
+    esMsg.event.exec.target = &target;
 
-  // An AUTH_EXEC activation for the process at `target`, which is what the
-  // annotation hooks resolve against.
-  auto evaluate = [&](Pid target, santa::cel::Evaluator<true>* evaluator, absl::string_view expr) {
-    es_file_t procFile = MakeESFile("/bin/parent");
-    es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(1, 1), MakeAuditToken(1, 1));
-    es_file_t targetFile = MakeESFile("/bin/target");
-    es_process_t targetProc = MakeESProcess(
-        &targetFile, MakeAuditToken(target.pid, (int)target.pidversion), MakeAuditToken(1, 1));
-    es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
-    esMsg.event.exec.target = &targetProc;
-
-    Message msg(mockESApi, &esMsg);
-    ActivationCallbackBlock block = santa::CreateCELActivationBlock(
-        msg, /*signingID=*/nil, /*teamID=*/nil, /*isPlatformBinary=*/NO, /*signingTime=*/nil,
-        /*secureSigningTime=*/nil, /*entitlements=*/nil, tree);
-    std::unique_ptr<::google::api::expr::runtime::BaseActivation> base = block(/*useV2=*/true);
-    return evaluator->CompileAndEvaluate(expr,
-                                         *static_cast<santa::cel::Activation<true>*>(base.get()));
-  };
-
-  auto ruleEvaluator = santa::cel::Evaluator<true>::Create();
-  XCTAssertTrue(ruleEvaluator.ok());
-  auto fallbackEvaluator = santa::cel::Evaluator<true>::Create(/*allowUnspecified=*/true);
-  XCTAssertTrue(fallbackEvaluator.ok());
-
-  // The tool: init forks to 20.1, which execs to 20.2.
-  Pid toolPid = {.pid = 20, .pidversion = 2};
-  tree->HandleFork(1, init, (Pid){.pid = 20, .pidversion = 1});
-  tree->HandleExec(2, **tree->Get((Pid){.pid = 20, .pidversion = 1}), toolPid,
-                   (Program){.executable = "/bin/tool", .arguments = {}}, cred);
-
-  {
-    auto result = evaluate(toolPid, ruleEvaluator.value().get(),
-                           "add_annotation(['BAZEL-CALL', 'BAZEL-CALL-{session}'], "
-                           "FORK_AND_EXEC, ALLOWLIST)");
-    XCTAssertTrue(result.ok());
-    XCTAssertEqual(result.value().value, ReturnValue::ALLOWLIST);
-    // Otherwise the next exec of the same binary would skip the stamp entirely.
-    XCTAssertFalse(result.value().cacheable);
-  }
-
-  auto annotation = tree->GetAnnotation<CELAnnotator>(**tree->Get(toolPid));
-  XCTAssertTrue(annotation.has_value());
-  XCTAssertTrue((*annotation)->Has("BAZEL-CALL"));
-  XCTAssertTrue((*annotation)->Has("BAZEL-CALL-20-2"));
-
-  // A descendant: the tool forks to 30.1, which execs to 30.2.
-  Pid childPid = {.pid = 30, .pidversion = 2};
-  tree->HandleFork(3, *tree->Get(toolPid), (Pid){.pid = 30, .pidversion = 1});
-  tree->HandleExec(4, **tree->Get((Pid){.pid = 30, .pidversion = 1}), childPid,
-                   (Program){.executable = "/bin/child", .arguments = {}}, cred);
-
-  {
-    auto result = evaluate(childPid, fallbackEvaluator.value().get(),
-                           "has_annotation('BAZEL-CALL') ? ALLOWLIST_COMPILER : UNSPECIFIED");
-    XCTAssertTrue(result.ok());
-    XCTAssertEqual(result.value().value, ReturnValue::ALLOWLIST_COMPILER);
-    XCTAssertFalse(result.value().cacheable);
-  }
-  auto childAnnotation = tree->GetAnnotation<CELAnnotator>(**tree->Get(childPid));
-  XCTAssertTrue(childAnnotation.has_value() && (*childAnnotation)->Has("BAZEL-CALL-20-2"));
-
-  // An unrelated process gets no decision from the same fallback.
-  Pid strangerPid = {.pid = 40, .pidversion = 1};
-  tree->HandleFork(5, init, strangerPid);
-  {
-    auto result = evaluate(strangerPid, fallbackEvaluator.value().get(),
-                           "has_annotation('BAZEL-CALL') ? ALLOWLIST_COMPILER : UNSPECIFIED");
-    XCTAssertTrue(result.ok());
-    XCTAssertEqual(result.value().value, ReturnValue::UNSPECIFIED);
+    std::vector<std::string> env = {"SESSION=session-value", "CLAUDE_PID=7",
+                                    "UNRELATED=discard-this", "LONG=" + std::string(129, 'x')};
+    auto esapi = std::make_shared<MockEndpointSecurityAPI>();
+    esapi->SetExpectationsRetainReleaseMessage();
+    EXPECT_CALL(*esapi, ExecArgCount).WillOnce(testing::Return(0));
+    EXPECT_CALL(*esapi, ExecEnvCount).WillOnce(testing::Return(static_cast<uint32_t>(env.size())));
+    EXPECT_CALL(*esapi, ExecEnv(testing::_, testing::_))
+        .WillRepeatedly([&env](const es_event_exec_t*, uint32_t index) {
+          return es_string_token_t{.length = env[index].size(), .data = env[index].data()};
+        });
+    {
+      Message message(esapi, &esMsg);
+      santa::santad::process_tree::InformFromESEvent(*tree, message);
+    }
+    auto execd = tree->Get((Pid){.pid = 10, .pidversion = 2});
+    XCTAssertTrue(execd.has_value());
+    const auto& retained = (*execd)->program_->environment;
+    XCTAssertEqual(retained.size(), 1u, @"Only the configured, bounded decorator value remains");
+    XCTAssertTrue(retained.contains("SESSION"));
+    XCTAssertCppStringEqual(retained.at("SESSION"), "session-value");
+    XCTAssertFalse(retained.contains("UNRELATED"));
+    XCTAssertFalse(retained.contains("CLAUDE_PID"));
+    XCTAssertFalse(retained.contains("LONG"));
+    XCTAssertTrue((*execd)->program_->agent_pids.empty(), @"PID inputs do not remain in the tree");
+    const auto& identities = (*execd)->program_->annotation_rules->front().identities;
+    XCTAssertEqual(identities.size(), 1u, @"santad drops SHA-256 target identities");
+    XCTAssertCppStringEqual(identities.front().value, "TEAM:agent");
+    XCTBubbleMockVerifyAndClearExpectations(esapi.get());
+  } @finally {
+    santa::santad::process_tree::PublishProcessAnnotators(nil);
   }
 }
 
 // A caller may release the block as soon as it has built an activation, so the
-// activation must keep alive everything its lookups read. V1, because the V2
-// annotation hooks hold their own reference to the process tree.
+// activation must keep alive everything its lookups read. A v1 activation reads
+// nothing from the process tree, so it does not hold a reference to it.
 - (void)testActivationOutlivesTheBlockThatBuiltIt {
   auto tree = std::make_shared<ProcessTreeTestPeer>(
       std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>>{});
@@ -320,17 +185,74 @@ std::string MakeRawCDHash() {
     base = block(/*useV2=*/false);
   }
 
-  // The block held the only other reference to the tree.
-  XCTAssertFalse(weakTree.expired());
+  // The block held the only reference to the tree, and the v1 activation took none.
+  XCTAssertTrue(weakTree.expired());
 
-  // block(useV2=false) always builds a concrete Activation<false>.
-  auto* activation = static_cast<santa::cel::Activation<false>*>(base.get());
-  auto evaluator = santa::cel::Evaluator<false>::Create();
+  // block(useV2=false) always builds a concrete Activation<CELV1>.
+  auto* activation = static_cast<santa::cel::Activation<santa::cel::CELV1>*>(base.get());
+  auto evaluator = santa::cel::Evaluator<santa::cel::CELV1>::Create();
   XCTAssertTrue(evaluator.ok());
   auto result = evaluator.value()->CompileAndEvaluate(
       "args[1] == '--check' ? ALLOWLIST : BLOCKLIST", *activation);
   XCTAssertTrue(result.ok());
-  XCTAssertEqual(result.value().value, santa::cel::CELProtoTraits<false>::ReturnValue::ALLOWLIST);
+  XCTAssertEqual(result.value().value, santa::cel::CELV1::ReturnValue::ALLOWLIST);
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+}
+
+- (void)testActivationReadsEnvValues {
+  auto tree = std::make_shared<ProcessTreeTestPeer>(
+      std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>>{});
+
+  es_file_t file = MakeESFile("/bin/tool");
+  es_process_t proc = MakeESProcess(&file, MakeAuditToken(30, 1), MakeAuditToken(1, 1));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  EXPECT_CALL(*mockESApi, ExecEnvValues)
+      .WillOnce(testing::Return(
+          std::map<std::string, std::vector<std::string>>{{"X", {"a", "b"}}, {"Y", {}}}));
+  Message msg(mockESApi, &esMsg);
+
+  ActivationCallbackBlock block = santa::CreateCELActivationBlock(
+      msg, /*signingID=*/nil, /*teamID=*/nil, /*isPlatformBinary=*/NO, /*signingTime=*/nil,
+      /*secureSigningTime=*/nil, /*entitlements=*/nil, std::move(tree));
+  auto base = block(/*useV2=*/false);
+
+  auto* activation = static_cast<santa::cel::Activation<santa::cel::CELV1>*>(base.get());
+  auto evaluator = santa::cel::Evaluator<santa::cel::CELV1>::Create();
+  XCTAssertTrue(evaluator.ok());
+  auto result = evaluator.value()->CompileAndEvaluate(
+      "env_values.X == ['a', 'b'] && size(env_values.Y) == 0 ? ALLOWLIST : BLOCKLIST", *activation);
+  XCTAssertTrue(result.ok(), @"%s", result.status().ToString().c_str());
+  XCTAssertEqual(result.value().value, santa::cel::CELV1::ReturnValue::ALLOWLIST);
+  XCTAssertFalse(result.value().cacheable);
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+}
+
+// In a build without CEL v2, the block builds no v2 activation, and still
+// builds a v1 one.
+- (void)testNoCELv2ActivationWithoutCELv2 {
+  if (santa::CELv2Engine::Create()) return;
+
+  auto tree = std::make_shared<ProcessTreeTestPeer>(
+      std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>>{});
+
+  es_file_t file = MakeESFile("/bin/tool");
+  es_process_t proc = MakeESProcess(&file, MakeAuditToken(30, 1), MakeAuditToken(1, 1));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  Message msg(mockESApi, &esMsg);
+
+  ActivationCallbackBlock block = santa::CreateCELActivationBlock(
+      msg, /*signingID=*/nil, /*teamID=*/nil, /*isPlatformBinary=*/NO, /*signingTime=*/nil,
+      /*secureSigningTime=*/nil, /*entitlements=*/nil, std::move(tree));
+  XCTAssertTrue(block(/*useV2=*/true) == nullptr);
+  XCTAssertTrue(block(/*useV2=*/false) != nullptr);
 
   XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
 }

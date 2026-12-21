@@ -34,13 +34,14 @@
 #import "Source/common/SNTRule.h"
 #include "Source/common/String.h"
 #include "Source/common/cel/CELPlanCache.h"
+#include "Source/common/cel/CELV1.h"
 #include "Source/common/cel/Evaluator.h"
+#include "Source/santad/CELv2Engine.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/statusor.h"
 #include "absl/time/time.h"
 #include "cel/v1.pb.h"
-#include "celv2/v2.pb.h"
 
 static constexpr uint64_t kCELPlanCacheMaxSize = 128;
 
@@ -49,29 +50,8 @@ enum class PlatformBinaryState {
   kRuntimeFalse,
 };
 
-struct CELEvaluationResult {
-  bool succeeded;            // Whether CEL evaluation succeeded
-  bool decisionMade;         // If !succeeded, whether a decision was made (fail-closed)
-  SNTRuleState resultState;  // If succeeded, the resulting state
-  // The kill the expression asked for, carried back rather than written to the
-  // decision: only a rule that goes on to decide may record one.
-  std::optional<santa::cel::PendingKill> pendingKill;
-};
-
-static void ApplySilentBlock(SNTCachedDecision* cd, SNTRuleState state);
-
-// The authorization method each hold-for-user CELv2 return value asks for. Only
-// called for those values; anything else holds with Touch ID, which is what
-// Standalone mode uses.
-static SNTAuthorizationMethod AuthorizationMethodForReturnValue(int returnValue) {
-  switch (static_cast<::santa::cel::v2::ReturnValue>(returnValue)) {
-    case ::santa::cel::v2::REQUIRE_SECURITY_KEY:
-    case ::santa::cel::v2::REQUIRE_SECURITY_KEY_ONLY: return SNTAuthorizationMethodSecurityKey;
-    case ::santa::cel::v2::REQUIRE_PRESENCE:
-    case ::santa::cel::v2::REQUIRE_PRESENCE_ONLY: return SNTAuthorizationMethodPresence;
-    default: return SNTAuthorizationMethodTouchID;
-  }
-}
+using santa::ApplySilentBlock;
+using santa::CELEvaluationResult;
 
 static NSDate* NSDateFromAbslTime(absl::Time t) {
   return [NSDate dateWithTimeIntervalSince1970:absl::ToDoubleSeconds(t - absl::UnixEpoch())];
@@ -110,69 +90,12 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
                               forSigningStatus:cd.signingStatus];
 }
 
-namespace {
-
-// A compiled CEL fallback rule: the plan plus the customMsg/URL to report when
-// it matches.
-struct CompiledFallbackRule {
-  // unique_ptr: the batch is the sole owner (the vector is never copied, only
-  // the batch pointer is shared). Removes N control blocks.
-  std::unique_ptr<::google::api::expr::runtime::CelExpression> expression;
-  NSString* customMsg;
-  NSString* customURL;
-  NSString* eventDetailButtonText;
-};
-
-// Immutable once published. arena declared FIRST -> destroyed LAST, because the
-// compiled plans point into its constant-folding data (same rule as
-// CompiledCELPlan and the old celFallbackArena_-before-celFallbackRules_ order).
-struct FallbackBatch {
-  std::unique_ptr<google::protobuf::Arena> arena;
-  std::vector<CompiledFallbackRule> rules;
-
-  FallbackBatch(std::unique_ptr<google::protobuf::Arena> a, std::vector<CompiledFallbackRule> r)
-      : arena(std::move(a)), rules(std::move(r)) {}
-
-  // Compiles each rule's expression with `evaluator` into a fresh shared arena
-  // and returns an immutable batch. Returns nullptr if any expression fails to
-  // compile (logging which); the caller then keeps its currently-published batch.
-  static std::shared_ptr<const FallbackBatch> Create(santa::cel::Evaluator<true>* evaluator,
-                                                     NSArray<SNTCELFallbackRule*>* rules) {
-    auto arena = std::make_unique<google::protobuf::Arena>();
-    std::vector<CompiledFallbackRule> compiled;
-    compiled.reserve(rules.count);
-    for (SNTCELFallbackRule* rule in rules) {
-      auto result = evaluator->Compile(santa::NSStringToUTF8StringView(rule.celExpr), arena.get());
-      if (!result.ok()) {
-        LOGE(@"Failed to compile CEL fallback expression '%@': %s", rule.celExpr,
-             std::string(result.status().message()).c_str());
-        return nullptr;
-      }
-      compiled.push_back(
-          {std::move(*result), rule.customMsg, rule.customURL, rule.eventDetailButtonText});
-    }
-    return std::make_shared<FallbackBatch>(std::move(arena), std::move(compiled));
-  }
-};
-
-}  // namespace
-
 @interface SNTPolicyProcessor () {
-  std::unique_ptr<santa::cel::Evaluator<false>> celEvaluatorV1_;
-  std::unique_ptr<santa::cel::Evaluator<true>> celEvaluatorV2_;
-  // Fallback expressions compile against a different set of declarations than
-  // rules do: they may return UNSPECIFIED, and they may not use
-  // policy_for_range(). Only compilation differs, so plans compiled here are
-  // evaluated by celEvaluatorV2_ like any other.
-  std::unique_ptr<santa::cel::Evaluator<true>> celFallbackEvaluatorV2_;
+  std::unique_ptr<santa::cel::Evaluator<santa::cel::CELV1>> celEvaluatorV1_;
+  // nullptr in a build without CEL v2, or if its evaluator failed to build.
+  std::unique_ptr<santa::CELv2Engine> celV2_;
   std::shared_ptr<santa::EntitlementsFilter> entitlementsFilter_;
-  // Immutable, atomically-swapped batch of compiled fallback rules
-  // (CompiledFallbackRule / FallbackBatch are defined in the anonymous namespace
-  // above). Accessed ONLY via the std::atomic_*_explicit shared_ptr free
-  // functions (see compileFallbackRules: / evaluateCELFallbackExpressions:).
-  std::shared_ptr<const FallbackBatch> celFallbackBatch_;
-  std::unique_ptr<santa::cel::CELPlanCache<false>> celPlanCacheV1_;
-  std::unique_ptr<santa::cel::CELPlanCache<true>> celPlanCacheV2_;
+  std::unique_ptr<santa::cel::CELPlanCache<santa::cel::CELV1>> celPlanCacheV1_;
 }
 @property SNTRuleTable* ruleTable;
 @property SNTConfigurator* configurator;
@@ -186,35 +109,17 @@ struct FallbackBatch {
   if (self) {
     _configurator = [SNTConfigurator configurator];
 
-    auto evaluatorV1 = santa::cel::Evaluator<false>::Create();
+    auto evaluatorV1 = santa::cel::Evaluator<santa::cel::CELV1>::Create();
     if (evaluatorV1.ok()) {
       celEvaluatorV1_ = std::move(*evaluatorV1);
-      celPlanCacheV1_ = std::make_unique<santa::cel::CELPlanCache<false>>(celEvaluatorV1_.get(),
-                                                                          kCELPlanCacheMaxSize);
+      celPlanCacheV1_ = std::make_unique<santa::cel::CELPlanCache<santa::cel::CELV1>>(
+          celEvaluatorV1_.get(), kCELPlanCacheMaxSize);
     } else {
       LOGW(@"Failed to create CEL v1 evaluator: %s",
            std::string(evaluatorV1.status().message()).c_str());
     }
 
-    auto evaluatorV2 = santa::cel::Evaluator<true>::Create();
-    if (evaluatorV2.ok()) {
-      celEvaluatorV2_ = std::move(*evaluatorV2);
-      celPlanCacheV2_ = std::make_unique<santa::cel::CELPlanCache<true>>(celEvaluatorV2_.get(),
-                                                                         kCELPlanCacheMaxSize);
-    } else {
-      LOGW(@"Failed to create CEL v2 evaluator: %s",
-           std::string(evaluatorV2.status().message()).c_str());
-    }
-
-    // A second evaluator for CEL fallback expressions, which may return
-    // UNSPECIFIED to fall through to the next rule.
-    auto fallbackEvaluatorV2 = santa::cel::Evaluator<true>::Create(/*allowUnspecified=*/true);
-    if (fallbackEvaluatorV2.ok()) {
-      celFallbackEvaluatorV2_ = std::move(*fallbackEvaluatorV2);
-    } else {
-      LOGW(@"Failed to create CEL v2 fallback evaluator: %s",
-           std::string(fallbackEvaluatorV2.status().message()).c_str());
-    }
+    celV2_ = santa::CELv2Engine::Create();
 
     // Pre-compile any existing fallback rules
     [self compileFallbackRules:_configurator.celFallbackRules];
@@ -246,229 +151,76 @@ struct FallbackBatch {
 }
 
 - (void)compileFallbackRules:(NSArray<SNTCELFallbackRule*>*)rules {
-  if (!celFallbackEvaluatorV2_) {
-    return;
+  if (celV2_) {
+    celV2_->SetFallbackRules(rules);
   }
-
-  if (rules.count > 10) {
-    LOGE(@"Number of CEL fallback rules is above the limit of 10");
-    return;
-  }
-
-  std::shared_ptr<const FallbackBatch> batch =
-      FallbackBatch::Create(celFallbackEvaluatorV2_.get(), rules);
-  if (!batch) {
-    return;  // compile failure already logged; keep the currently-published batch
-  }
-
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  std::atomic_store_explicit(&celFallbackBatch_, std::move(batch), std::memory_order_release);
-#pragma clang diagnostic pop
 }
 
 - (BOOL)evaluateCELFallbackExpressions:(SNTCachedDecision*)cd
                             failClosed:(BOOL)failClosed
                     activationCallback:(ActivationCallbackBlock)activationCallback {
-  // celEvaluatorV2_, not celFallbackEvaluatorV2_: fallback plans are compiled by
-  // the fallback evaluator but evaluated through celEvaluatorV2_ below, since a
-  // compiled plan carries its own function registry.
-  if (!celEvaluatorV2_ || !activationCallback) {
+  // HasFallbackRules() first: passing `cd` and the block to EvaluateFallbacks
+  // retains them again, and most decisions get here with no fallback rules.
+  if (!celV2_ || !activationCallback || !celV2_->HasFallbackRules()) {
     return NO;
   }
-
-  // Snapshot the published batch with a single atomic load + refcount bump
-  // (O(1) regardless of rule count). The snapshot co-owns the arena and all
-  // compiled plans, so this stays valid even if compileFallbackRules: swaps
-  // in a new batch concurrently.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  std::shared_ptr<const FallbackBatch> batch =
-      std::atomic_load_explicit(&celFallbackBatch_, std::memory_order_acquire);
-#pragma clang diagnostic pop
-
-  if (!batch || batch->rules.empty()) {
+  if (!celV2_->EvaluateFallbacks(cd, failClosed, activationCallback)) {
     return NO;
   }
-
-  auto activation = activationCallback(/*useV2=*/true);
-
-  // Use a stack-local arena for evaluation temporaries.
-  google::protobuf::Arena evalArena;
-
-  for (const CompiledFallbackRule& rule : batch->rules) {
-    CELEvaluationResult celResult = [self evaluateCompiledCELExpression:rule.expression.get()
-                                                                  useV2:true
-                                                         cachedDecision:cd
-                                                             activation:*activation
-                                                              evalArena:&evalArena
-                                                      inFallbackContext:YES
-                                                             failClosed:failClosed];
-
-    if (!celResult.succeeded) {
-      if (celResult.decisionMade) {
-        return YES;
-      }
-      continue;
-    }
-
-    cd.decision = (celResult.resultState == SNTRuleStateAllow ||
-                   celResult.resultState == SNTRuleStateAllowCompiler)
-                      ? SNTEventStateAllowCELFallback
-                      : SNTEventStateBlockCELFallback;
-    cd.customMsg = rule.customMsg;
-    cd.customURL = rule.customURL;
-    cd.eventDetailButtonText = rule.eventDetailButtonText;
-    return YES;
+  if (cd.decision == SNTEventStateAllowCompilerCELFallback &&
+      !self.configurator.enableTransitiveRules) {
+    cd.decision = SNTEventStateAllowCELFallback;
   }
-
-  return NO;
+  return YES;
 }
 
 - (CELEvaluationResult)
     evaluateCompiledCELExpression:(const ::google::api::expr::runtime::CelExpression*)expression
-                            useV2:(bool)useV2
                    cachedDecision:(SNTCachedDecision*)cd
                        activation:(const ::google::api::expr::runtime::BaseActivation&)activation
                         evalArena:(google::protobuf::Arena*)evalArena
-                inFallbackContext:(BOOL)inFallbackContext
                        failClosed:(BOOL)failClosed {
-  int returnValue = 0;
-  bool cacheable = true;
-  std::optional<uint64_t> authCooldownMinutes;
-  std::optional<santa::cel::PendingKill> pendingKill;
+  const auto& v1Activation =
+      static_cast<const santa::cel::Activation<santa::cel::CELV1>&>(activation);
+  assert(dynamic_cast<const santa::cel::Activation<santa::cel::CELV1>*>(&activation) != nullptr);
+  auto evalResult = celEvaluatorV1_->Evaluate(expression, v1Activation, evalArena);
 
-  if (useV2) {
-    const auto& v2Activation = static_cast<const santa::cel::Activation<true>&>(activation);
-    assert(dynamic_cast<const santa::cel::Activation<true>*>(&activation) != nullptr);
-    auto evalResult = celEvaluatorV2_->Evaluate(expression, v2Activation, evalArena);
-
-    if (!evalResult.ok()) {
-      LOGE(@"Failed to evaluate CEL expression: %s",
-           std::string(evalResult.status().message()).c_str());
-      cd.cacheable = NO;
-      if (failClosed) {
-        cd.decision = SNTEventStateBlockUnknown;
-        return {.succeeded = false, .decisionMade = true, .resultState = {}};
-      }
-      return {.succeeded = false, .decisionMade = false, .resultState = {}};
+  if (!evalResult.ok()) {
+    LOGE(@"Failed to evaluate CEL expression: %s",
+         std::string(evalResult.status().message()).c_str());
+    cd.cacheable = NO;
+    if (failClosed) {
+      cd.decision = SNTEventStateBlockUnknown;
+      return {.succeeded = false, .decisionMade = true, .resultState = {}};
     }
-
-    returnValue = static_cast<int>(evalResult->value);
-    cacheable = evalResult->cacheable;
-    authCooldownMinutes = evalResult->authCooldownMinutes;
-    pendingKill = evalResult->pendingKill;
-  } else {
-    const auto& v1Activation = static_cast<const santa::cel::Activation<false>&>(activation);
-    assert(dynamic_cast<const santa::cel::Activation<false>*>(&activation) != nullptr);
-    auto evalResult = celEvaluatorV1_->Evaluate(expression, v1Activation, evalArena);
-
-    if (!evalResult.ok()) {
-      LOGE(@"Failed to evaluate CEL expression: %s",
-           std::string(evalResult.status().message()).c_str());
-      cd.cacheable = NO;
-      if (failClosed) {
-        cd.decision = SNTEventStateBlockUnknown;
-        return {.succeeded = false, .decisionMade = true, .resultState = {}};
-      }
-      return {.succeeded = false, .decisionMade = false, .resultState = {}};
-    }
-
-    returnValue = static_cast<int>(evalResult->value);
-    cacheable = evalResult->cacheable;
-    // V1 doesn't support TouchID or policy_for_range(), so the cooldown and the
-    // pending kill are always nullopt
+    return {.succeeded = false, .decisionMade = false, .resultState = {}};
   }
 
   // Apply cacheability before the switch below so that an early return from a
   // particular return value doesn't drop a non-cacheable result.
-  if (!cacheable) {
+  if (!evalResult->cacheable) {
     cd.cacheable = NO;
   }
 
   SNTRuleState resultState;
-  if (useV2) {
-    using ReturnValue = santa::cel::CELProtoTraits<true>::ReturnValue;
-    switch (static_cast<ReturnValue>(returnValue)) {
-      case ReturnValue::UNSPECIFIED:
-        return {.succeeded = false, .decisionMade = false, .resultState = {}};
-      case ReturnValue::ALLOWLIST: resultState = SNTRuleStateAllow; break;
-      case ReturnValue::ALLOWLIST_COMPILER: resultState = SNTRuleStateAllowCompiler; break;
-      case ReturnValue::BLOCKLIST: resultState = SNTRuleStateBlock; break;
-      case ReturnValue::SILENT_BLOCKLIST: resultState = SNTRuleStateSilentBlock; break;
-      case ReturnValue::SILENT_GUI_BLOCKLIST: resultState = SNTRuleStateSilentBlockGUI; break;
-      case ReturnValue::SILENT_TTY_BLOCKLIST: resultState = SNTRuleStateSilentBlockTTY; break;
-      case ReturnValue::AUDIT:
-        // AUDIT is identical to ALLOWLIST on the client; the only difference
-        // is that the resulting event is flagged so the sync server can
-        // distinguish audit-only matches.
-        cd.auditReturn = YES;
-        resultState = SNTRuleStateAllow;
-        break;
-      // The *_ONLY variants are identical to their counterparts but skip the
-      // Santa dialog and go straight to authorization.
-      case ReturnValue::REQUIRE_TOUCHID_ONLY:
-      case ReturnValue::REQUIRE_SECURITY_KEY_ONLY:
-      case ReturnValue::REQUIRE_PRESENCE_ONLY: cd.silentAuthorization = YES; [[fallthrough]];
-      case ReturnValue::REQUIRE_TOUCHID:
-      case ReturnValue::REQUIRE_SECURITY_KEY:
-      case ReturnValue::REQUIRE_PRESENCE:
-        // Responses that hold for user authorization are not cacheable.
-        cd.authorizationMethod = AuthorizationMethodForReturnValue(returnValue);
-        cd.holdAndAsk = YES;
-        cd.cacheable = NO;
-        resultState = SNTRuleStateBlock;
-        // Extract cooldown if specified via <policy>_with_cooldown_minutes()
-        if (authCooldownMinutes.has_value()) {
-          cd.authCooldownMinutes = @(authCooldownMinutes.value());
-        }
-        break;
-      case ReturnValue::SEATBELT:
-        // SEATBELT is not supported from CEL fallback rules: a fallback rule
-        // does not carry a seatbelt_policy, so there is nothing to enforce
-        // with. Reject before touching `cd` so no state leaks to the next
-        // fallback iteration. The sync server should not send fallback rules
-        // that can return SEATBELT; this is a defense-in-depth check.
-        if (inFallbackContext) {
-          LOGW(@"CEL fallback expression returned SEATBELT; ignoring (fallback "
-               @"rules cannot carry a seatbelt policy)");
-          return {.succeeded = false, .decisionMade = false, .resultState = {}};
-        }
-        // SEATBELT responses are not cacheable: the per-exec expectation is
-        // one-shot, so every execution must re-check via prepareSandboxExec.
-        resultState = SNTRuleStateSeatbelt;
-        cd.cacheable = NO;
-        break;
-      default:
-        LOGW(@"Unexpected return value from CEL expression: %d", returnValue);
-        return {.succeeded = false, .decisionMade = false, .resultState = {}};
-    }
-  } else {
-    using ReturnValue = santa::cel::CELProtoTraits<false>::ReturnValue;
-    switch (static_cast<ReturnValue>(returnValue)) {
-      case ReturnValue::ALLOWLIST: resultState = SNTRuleStateAllow; break;
-      case ReturnValue::ALLOWLIST_COMPILER: resultState = SNTRuleStateAllowCompiler; break;
-      case ReturnValue::BLOCKLIST: resultState = SNTRuleStateBlock; break;
-      case ReturnValue::SILENT_BLOCKLIST: resultState = SNTRuleStateSilentBlock; break;
-      case ReturnValue::SILENT_GUI_BLOCKLIST: resultState = SNTRuleStateSilentBlockGUI; break;
-      case ReturnValue::SILENT_TTY_BLOCKLIST: resultState = SNTRuleStateSilentBlockTTY; break;
-      default:
-        LOGW(@"Unexpected return value from CEL expression: %d", returnValue);
-        return {.succeeded = false, .decisionMade = false, .resultState = {}};
-    }
+  using ReturnValue = santa::cel::CELV1::ReturnValue;
+  switch (evalResult->value) {
+    case ReturnValue::ALLOWLIST: resultState = SNTRuleStateAllow; break;
+    case ReturnValue::ALLOWLIST_COMPILER: resultState = SNTRuleStateAllowCompiler; break;
+    case ReturnValue::BLOCKLIST: resultState = SNTRuleStateBlock; break;
+    case ReturnValue::SILENT_BLOCKLIST: resultState = SNTRuleStateSilentBlock; break;
+    case ReturnValue::SILENT_GUI_BLOCKLIST: resultState = SNTRuleStateSilentBlockGUI; break;
+    case ReturnValue::SILENT_TTY_BLOCKLIST: resultState = SNTRuleStateSilentBlockTTY; break;
+    default:
+      LOGW(@"Unexpected return value from CEL expression: %d", static_cast<int>(evalResult->value));
+      return {.succeeded = false, .decisionMade = false, .resultState = {}};
   }
 
   ApplySilentBlock(cd, resultState);
 
-  // Fallbacks are skipped: no rule identity for a deadline to be attributed to.
-  if (inFallbackContext) {
-    pendingKill.reset();
-  }
-
-  return {.succeeded = true,
-          .decisionMade = false,
-          .resultState = resultState,
-          .pendingKill = std::move(pendingKill)};
+  // V1 doesn't support TouchID or policy_for_range(), so the cooldown and the
+  // pending kill are always nullopt
+  return {.succeeded = true, .decisionMade = false, .resultState = resultState};
 }
 
 - (CELEvaluationResult)evaluateCELExpressionForRule:(SNTRule*)rule
@@ -476,9 +228,10 @@ struct FallbackBatch {
                                          failClosed:(BOOL)failClosed
                                  activationCallback:(ActivationCallbackBlock)activationCallback {
   bool useV2 = (rule.state == SNTRuleStateCELv2);
-  auto activation = activationCallback(useV2);
 
-  if ((useV2 && !celPlanCacheV2_) || (!useV2 && !celPlanCacheV1_)) {
+  // Checked before the activation is built, so a build without CEL v2 never
+  // asks for one.
+  if ((useV2 && !celV2_) || (!useV2 && !celPlanCacheV1_)) {
     LOGE(@"CEL v%d evaluator unavailable", useV2 ? 2 : 1);
     if (failClosed) {
       cd.decision = SNTEventStateBlockUnknown;
@@ -487,9 +240,23 @@ struct FallbackBatch {
     return {.succeeded = false, .decisionMade = false, .resultState = {}};
   }
 
+  auto activation = activationCallback(useV2);
+
+  if (useV2) {
+    if (!activation) {
+      LOGE(@"No CEL activation for rule (%@)", rule.celExpr);
+      if (failClosed) {
+        cd.decision = SNTEventStateBlockUnknown;
+        return {.succeeded = false, .decisionMade = true, .resultState = {}};
+      }
+      return {.succeeded = false, .decisionMade = false, .resultState = {}};
+    }
+    return celV2_->EvaluateRule(santa::NSStringToUTF8StringView(rule.celExpr), cd, *activation,
+                                failClosed);
+  }
+
   std::string expr = santa::NSStringToUTF8String(rule.celExpr);
-  absl::StatusOr<santa::cel::PlanPtr> planResult =
-      useV2 ? celPlanCacheV2_->GetOrCompile(expr) : celPlanCacheV1_->GetOrCompile(expr);
+  absl::StatusOr<santa::cel::PlanPtr> planResult = celPlanCacheV1_->GetOrCompile(expr);
 
   if (!planResult.ok()) {
     LOGE(@"Failed to compile CEL rule (%@): %s", rule.celExpr,
@@ -501,33 +268,24 @@ struct FallbackBatch {
     return {.succeeded = false, .decisionMade = false, .resultState = {}};
   }
 
+  if (!activation) {
+    LOGE(@"No CEL activation for rule (%@)", rule.celExpr);
+    if (failClosed) {
+      cd.decision = SNTEventStateBlockUnknown;
+      return {.succeeded = false, .decisionMade = true, .resultState = {}};
+    }
+    return {.succeeded = false, .decisionMade = false, .resultState = {}};
+  }
+
   // Per-exec evaluation temporaries live on a stack arena; the plan's own
   // (cached) constant arena is long-lived and read-only here.
   google::protobuf::Arena evalArena;
 
-  // Whatever this evaluation asks for is named by the rule and committed in
-  // decision:forRule:, once that rule is known to have decided.
   return [self evaluateCompiledCELExpression:(*planResult)->expression.get()
-                                       useV2:useV2
                               cachedDecision:cd
                                   activation:*activation
                                    evalArena:&evalArena
-                           inFallbackContext:NO
                                   failClosed:failClosed];
-}
-
-// Sets the GUI/TTY notification suppression flags on the cached decision based
-// on which silent-block variant the rule resolved to.
-static void ApplySilentBlock(SNTCachedDecision* cd, SNTRuleState state) {
-  switch (state) {
-    case SNTRuleStateSilentBlock:
-      cd.silentBlockGUI = YES;
-      cd.silentBlockTTY = YES;
-      break;
-    case SNTRuleStateSilentBlockGUI: cd.silentBlockGUI = YES; break;
-    case SNTRuleStateSilentBlockTTY: cd.silentBlockTTY = YES; break;
-    default: break;
-  }
 }
 
 - (BOOL)transitiveRuleAllowsDecision:(SNTCachedDecision*)cd {
@@ -554,8 +312,10 @@ static void ApplySilentBlock(SNTCachedDecision* cd, SNTRuleState state) {
   // an earlier rule left on this decision goes now: only this call's own
   // evaluation may leave one, and only if this rule goes on to decide.
   ClearTimedRuleKill(cd);
+  cd.pendingAnnotations = {};
 
   std::optional<santa::cel::PendingKill> pendingKill;
+  santa::cel::PendingAnnotations pendingAnnotations;
   if ((state == SNTRuleStateCEL || state == SNTRuleStateCELv2) && activationCallback) {
     CELEvaluationResult celResult = [self evaluateCELExpressionForRule:rule
                                                         cachedDecision:cd
@@ -566,6 +326,7 @@ static void ApplySilentBlock(SNTCachedDecision* cd, SNTRuleState state) {
     }
     state = celResult.resultState;
     pendingKill = std::move(celResult.pendingKill);
+    pendingAnnotations = std::move(celResult.pendingAnnotations);
   }
 
   static const auto decisions =
@@ -670,6 +431,7 @@ static void ApplySilentBlock(SNTCachedDecision* cd, SNTRuleState state) {
   cd.customMsg = rule.customMsg;
   cd.customURL = rule.customURL;
   cd.eventDetailButtonText = rule.eventDetailButtonText;
+  cd.pendingAnnotations = std::move(pendingAnnotations);
   cd.staticRule = rule.staticRule;
   // Also the version the timed kill below is keyed and re-checked under, so a
   // matched but not deciding rule must never reach this line.

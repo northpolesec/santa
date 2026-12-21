@@ -80,10 +80,6 @@
                                       repeats:NO
                                         block:^(NSTimer* timer) {
                                           STRONGIFY(self);
-                                          // -close, not -closeWindow:, so the
-                                          // window's delegate callback runs
-                                          // exactly once and the queue advances
-                                          // the same way a dismissal does.
                                           [self.window close];
                                         }];
 }

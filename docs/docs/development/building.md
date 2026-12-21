@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # Building
 
-Santa uses [Bazel](https://bazel.build) for building, testing, and releaseing.
+Santa uses [Bazel](https://bazel.build) for building, testing, and releasing.
 The `main` branch on GitHub is always the source-of-truth.
 
 ## Installing Bazelisk

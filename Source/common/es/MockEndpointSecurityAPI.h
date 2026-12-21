@@ -81,6 +81,9 @@ class MockEndpointSecurityAPI : public santa::EndpointSecurityAPI {
 
   MOCK_METHOD(uint32_t, ExecEnvCount, (const es_event_exec_t* event));
   MOCK_METHOD(es_string_token_t, ExecEnv, (const es_event_exec_t* event, uint32_t index));
+  // Mocked for the same reason as ExecArgs.
+  MOCK_METHOD((std::map<std::string, std::vector<std::string>>), ExecEnvValues,
+              (const es_event_exec_t* event));
 
   MOCK_METHOD(uint32_t, ExecFDCount, (const es_event_exec_t* event));
   MOCK_METHOD(const es_fd_t*, ExecFD, (const es_event_exec_t* event, uint32_t index));

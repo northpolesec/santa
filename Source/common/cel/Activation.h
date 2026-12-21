@@ -16,22 +16,18 @@
 #define SANTA_COMMON_CEL_ACTIVATION_H
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "Source/common/Memoizer.h"
-#include "Source/common/cel/AnnotationFunction.h"
-#include "Source/common/cel/CELProtoTraits.h"
-#include "Source/common/cel/PolicyForRangeFunction.h"
-#include "Source/common/cel/RelativeTimeFunction.h"
 
 #include "absl/strings/string_view.h"
-#include "absl/time/clock.h"
-#include "absl/time/time.h"
+#include "google/protobuf/arena.h"
 
 // CEL headers have warnings and our config turns them into errors.
 // For some reason these can't be disabled with --per_file_copt.
@@ -45,121 +41,65 @@
 namespace santa {
 namespace cel {
 
-// SantaActivation is a CEL activation that provides lookups of values from the
-// ExecutionContext message, and easy access to variables for return values.
-template <bool IsV2>
+// A CEL activation that provides lookups of values from the ExecutionContext
+// message, and easy access to variables for return values. F is the family
+// (see CELV1.h): it supplies the proto types, any state it adds to the
+// activation, and the functions called at fixed points.
+template <typename F>
 class Activation : public ::google::api::expr::runtime::BaseActivation {
  public:
-  using Traits = CELProtoTraits<IsV2>;
-  using ExecutableFileT = typename Traits::ExecutableFileT;
-  using ReturnValue = typename Traits::ReturnValue;
-  using AncestorT = typename Traits::AncestorT;
-  using FileDescriptorT = typename Traits::FileDescriptorT;
+  using ExecutableFileT = typename F::ExecutableFileT;
+  using ReturnValue = typename F::ReturnValue;
 
-  // `now` is the evaluation time now() and policy_for_range() answer against. It
-  // defaults to the system clock; santad passes the minimum believable time, so
-  // a rolled-back system clock cannot re-open a closed window.
+  // `state` constructs the family's State.
+  template <typename... StateArgs>
   Activation(std::unique_ptr<ExecutableFileT> file, std::vector<std::string> (^args)(),
-             std::map<std::string, std::string> (^envs)(), uid_t (^euid)(), std::string (^cwd)(),
-             std::string (^path)(), std::vector<AncestorT> (^ancestors)(),
-             std::vector<FileDescriptorT> (^fds)(), std::function<absl::Time()> now = absl::Now,
-             AnnotationHooks annotations = {})
+             std::map<std::string, std::string> (^envs)(),
+             std::map<std::string, std::vector<std::string>> (^envValues)(), uid_t (^euid)(),
+             std::string (^cwd)(), std::string (^path)(), StateArgs&&... state)
       : file_(std::move(file)),
         args_(args),
         envs_(envs),
+        envValues_(envValues),
         euid_(euid),
         cwd_(cwd),
         path_(path),
-        ancestors_(ancestors),
-        fds_(fds),
-        now_(std::move(now)),
-        annotations_(annotations) {};
+        state_(std::forward<StateArgs>(state)...) {}
   ~Activation() = default;
 
   std::optional<::google::api::expr::runtime::CelValue> FindValue(
       absl::string_view name, google::protobuf::Arena* arena) const override;
 
-  // Vends the lazy today(), now(), policy_for_range(), add_annotation() and
-  // has_annotation() functions for CELv2. Resolving them here (rather than
-  // registering eager functions) keeps them out of constant folding, lets them
-  // flag the evaluation as non-cacheable (and record a pending kill) on this
-  // activation as a side effect, and is how the annotation functions reach the
-  // process tree.
   std::vector<const ::google::api::expr::runtime::CelFunction*> FindFunctionOverloads(
       absl::string_view name) const override;
 
-  // includeUnspecified registers the UNSPECIFIED return value as a usable
-  // identifier. Only fallback expressions may return UNSPECIFIED (to fall
-  // through to the next rule), so regular rules pass false and any use of
-  // UNSPECIFIED then fails to compile.
+  // The family decides what includeUnspecified means.
   static std::vector<std::pair<absl::string_view, ::cel::Type>> GetVariables(
       google::protobuf::Arena* arena, bool includeUnspecified);
 
-  // Apply the annotations add_annotation() asked for, or drop them. Called by
-  // Evaluator::Evaluate with commit=true only when the expression produced a
-  // result. Always clears: one Activation is reused across every rule in a
-  // fallback batch, so a failed rule's staging must not ride along and commit
-  // with whichever later rule succeeds.
-  void FlushStagedAnnotations(bool commit) const;
-
-  template <bool V2>
+  template <typename>
   friend class Evaluator;
 
  private:
   std::unique_ptr<ExecutableFileT> file_;
   Memoizer<std::vector<std::string>> args_;
   Memoizer<std::map<std::string, std::string>> envs_;
+  Memoizer<std::map<std::string, std::vector<std::string>>> envValues_;
   Memoizer<uid_t> euid_;
   Memoizer<std::string> cwd_;
   Memoizer<std::string> path_;
-  Memoizer<std::vector<AncestorT>> ancestors_;
-  Memoizer<std::vector<FileDescriptorT>> fds_;
-  // Not memoized: it is the evaluation time. Handed to the functions that judge
-  // a time window, now() and policy_for_range(), and not to today(), which is
-  // calendar truth from the system clock.
-  std::function<absl::Time()> now_;
-  // Only ever read for V2: the annotation functions are not declared, not
-  // registered and not vended for V1, so a V1 activation leaves this empty.
-  AnnotationHooks annotations_;
+  // Mutable so the family can update it from the const evaluation path.
+  mutable typename F::State state_;
 
-  // Set during evaluation when a relative-time function (today(), now(),
-  // policy_for_range()) is used, which makes the result non-cacheable. Mutable
-  // so it can be updated from the const evaluation path.
-  mutable bool usedRelativeTime_ = false;
-  // Set during evaluation when policy_for_range() matched an open window with a
-  // kill_on_expiry() policy. The earlier deadline wins if it is set more than
-  // once.
-  mutable std::optional<PendingKill> pendingKill_;
-  // Set during evaluation when add_annotation() or has_annotation() is used.
-  // Also makes the result non-cacheable: the answer is per-process, and a
-  // cached decision would skip add_annotation()'s write on the next exec.
-  mutable bool usedAnnotations_ = false;
-  // Lazily-created implementations of the lazy functions, vended via
-  // FindFunctionOverloads.
-  mutable std::vector<std::unique_ptr<TodayFunction>> todayFns_;
-  mutable std::unique_ptr<NowFunction> nowFn_;
-  mutable std::vector<std::unique_ptr<PolicyForRangeFunction>> policyForRangeFns_;
-  mutable StagedAnnotations stagedAnnotations_;
-  mutable std::vector<std::unique_ptr<HasAnnotationFunction>> hasAnnotationFns_;
-  mutable std::vector<std::unique_ptr<AddAnnotationFunction>> addAnnotationFns_;
+  // The CEL values of the containers, built on first lookup and kept for the
+  // life of the activation. cel-cpp looks a name up again on every loop step,
+  // so building them on each lookup would copy the whole container each time.
+  mutable google::protobuf::Arena valueArena_;
+  mutable std::optional<::google::api::expr::runtime::CelValue> argsValue_;
+  mutable std::optional<::google::api::expr::runtime::CelValue> envsValue_;
+  mutable std::optional<::google::api::expr::runtime::CelValue> envValuesValue_;
 
   bool IsResultCacheable() const;
-
-  // The kill policy_for_range() asked for during evaluation, if any.
-  const std::optional<PendingKill>& GetPendingKill() const { return pendingKill_; }
-
-  static ::cel::Type CELType(google::protobuf::FieldDescriptor::CppType type,
-                             const google::protobuf::Descriptor* messageType);
-
-  template <typename T>
-  static ::google::api::expr::runtime::CelValue CELValue(const T& v,
-                                                         google::protobuf::Arena* arena);
-  template <typename T>
-  static ::google::api::expr::runtime::CelValue CELValue(const std::vector<T>& v,
-                                                         google::protobuf::Arena* arena);
-  template <typename K, typename V>
-  static ::google::api::expr::runtime::CelValue CELValue(const std::map<K, V>& v,
-                                                         google::protobuf::Arena* arena);
 };
 
 }  // namespace cel

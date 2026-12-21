@@ -24,6 +24,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <typeindex>
 #include <utility>
 #include <vector>
@@ -69,7 +71,9 @@ void ProcessTree::BackfillInsertChildren(
       // has run yet), but keep the invariant in one place rather than three.
       PropagateAnnotationsLocked(*parent, *proc, /*across_exec=*/false);
     }
-    map_.emplace(backfilled_proc.pid, proc);
+    if (map_.emplace(backfilled_proc.pid, proc).second) {
+      SetIndexedLocked(*proc, true);
+    }
   }
 
   // The only case where we should not have a parent is the root processes
@@ -114,7 +118,11 @@ void ProcessTree::HandleFork(uint64_t timestamp,
     // this event as a duplicate must never see the child without the
     // annotations it inherits. See Annotator::Propagate.
     PropagateAnnotationsLocked(*parent, *child, /*across_exec=*/false);
-    map_.emplace(new_pid, child);
+    // Count only the winner of the first-wins insert: the entry that won
+    // already counts a loser's names.
+    if (map_.emplace(new_pid, child).second) {
+      IndexInsertedLocked(*child, timestamp, EventKind::kFork);
+    }
     // Reap AFTER applying, so a late event can never reap the actor it needs.
     DrainRemovals();
   }
@@ -141,16 +149,34 @@ void ProcessTree::HandleExec(uint64_t timestamp, const Process& p,
 
   // Allocate the new process OUTSIDE the write lock to keep the shared tree
   // lock short on the serial ES handler path; prog is moved in, not copied.
-  auto new_proc = std::make_shared<Process>(
-      new_pid, c, std::make_shared<const Program>(std::move(prog)), p.parent_);
+  auto program = std::make_shared<Program>(std::move(prog));
+  auto new_proc = std::make_shared<Process>(new_pid, c, program, p.parent_);
   {
     absl::MutexLock lock(mtx_);
     if (!StepLocked({timestamp, EventKind::kExec, p.pid_, new_pid})) {
       return;
     }
+    // The pre-exec image is gone as of this event, even if the exec is then
+    // denied: a denied exec kills the process, and its NOTIFY_EXIT carries the
+    // new pidversion. Retire it from the index now rather than when it is
+    // reaped, or it would keep answering annotation_exists() for the whole
+    // removal grace.
     remove_at_.push({timestamp, p.pid_});
+    if (auto old = GetLocked(p.pid_)) {
+      SetIndexedLocked(**old, false);
+    }
     PropagateAnnotationsLocked(p, *new_proc, /*across_exec=*/true);
-    map_.emplace(new_proc->pid_, new_proc);
+    for (const auto& annotator : annotators_) {
+      if (auto next = annotator->AnnotateExecLocked(p, *new_proc)) {
+        const Annotator& annotation = *next;
+        new_proc->annotations_.insert_or_assign(
+            std::type_index(typeid(annotation)), std::move(next));
+      }
+    }
+    program->agent_pids.clear();
+    if (map_.emplace(new_proc->pid_, new_proc).second) {
+      IndexInsertedLocked(*new_proc, timestamp, EventKind::kExec);
+    }
     DrainRemovals();
   }
   for (const auto& annotator : annotators_) {
@@ -164,6 +190,9 @@ void ProcessTree::HandleExit(uint64_t timestamp, const Process& p) {
     return;
   }
   remove_at_.push({timestamp, p.pid_});
+  if (auto exiting = GetLocked(p.pid_)) {
+    SetIndexedLocked(**exiting, false);
+  }
   DrainRemovals();
 }
 
@@ -211,15 +240,28 @@ bool ProcessTree::StepLocked(const EventKey& key) {
   return true;
 }
 
+uint64_t ProcessTree::RemovalCutoffLocked() const {
+  static const uint64_t kDefaultGrace = MachTicksFromNanos(5 * NSEC_PER_SEC);
+  const uint64_t grace =
+      removal_grace_ticks_ ? removal_grace_ticks_ : kDefaultGrace;
+  return latest_ts_ > grace ? latest_ts_ - grace : 0;
+}
+
+void ProcessTree::IndexInsertedLocked(Process& p, uint64_t timestamp,
+                                      EventKind kind) {
+  if (timestamp >= RemovalCutoffLocked()) {
+    SetIndexedLocked(p, true);
+  } else if (on_late_insert_) {
+    on_late_insert_(kind);
+  }
+}
+
 void ProcessTree::DrainRemovals() {
   // Reap deferred removals once `grace` mach_time ticks have elapsed past the
   // scheduling event (measured against the newest timestamp seen). The grace
   // must comfortably exceed worst-case cross-thread/-client delivery reordering
   // so a straggler cannot reference a process after it is reaped.
-  static const uint64_t kDefaultGrace = MachTicksFromNanos(5 * NSEC_PER_SEC);
-  const uint64_t grace =
-      removal_grace_ticks_ ? removal_grace_ticks_ : kDefaultGrace;
-  const uint64_t cutoff = latest_ts_ > grace ? latest_ts_ - grace : 0;
+  const uint64_t cutoff = RemovalCutoffLocked();
 
   // remove_at_ is a min-heap on the scheduling timestamp, so the earliest
   // deadline is always on top. Reap only the entries that have expired and stop
@@ -228,8 +270,9 @@ void ProcessTree::DrainRemovals() {
   while (!remove_at_.empty() && remove_at_.top().first < cutoff) {
     const struct Pid pid = remove_at_.top().second;
     remove_at_.pop();
-    if (auto target = GetLocked(pid);
-        target && (*target)->refcnt_.load(std::memory_order_relaxed) > 0) {
+    auto target = GetLocked(pid);
+    if (target) SetIndexedLocked(**target, false);
+    if (target && (*target)->refcnt_.load(std::memory_order_relaxed) > 0) {
       (*target)->tombstoned_ = true;
     } else {
       map_.erase(pid);
@@ -295,6 +338,35 @@ Annotation get/set
 ---
 */
 
+void ProcessTree::SetIndexedLocked(Process& p, bool indexed) {
+  if (p.indexed_ == indexed) {
+    return;
+  }
+  p.indexed_ = indexed;
+  for (const auto& [_, annotation] : p.annotations_) {
+    CountNamesLocked(*annotation, indexed ? 1 : -1);
+  }
+}
+
+void ProcessTree::CountNamesLocked(const Annotator& a, int delta) {
+  a.ForEachIndexedName([this, delta](std::string_view name) {
+    // The callback runs here, synchronously, with mtx_ held. The analyzer
+    // cannot see that through absl::FunctionRef.
+    mtx_.AssertHeld();
+    auto it = annotation_index_.find(name);
+    if (it == annotation_index_.end()) {
+      if (delta > 0) annotation_index_.emplace(std::string(name), delta);
+    } else if ((it->second += delta) == 0) {
+      annotation_index_.erase(it);
+    }
+  });
+}
+
+bool ProcessTree::AnnotationExists(std::string_view name) const {
+  absl::ReaderMutexLock lock(mtx_);
+  return annotation_index_.contains(name);
+}
+
 void ProcessTree::PropagateAnnotationsLocked(const Process& from, Process& to,
                                              bool across_exec) {
   if (from.annotations_.empty()) {
@@ -322,7 +394,21 @@ void ProcessTree::AnnotateProcess(const Process& p,
     return;
   }
   const Annotator& x = *a;
-  it->second->annotations_.emplace(std::type_index(typeid(x)), std::move(a));
+  auto [entry, inserted] = it->second->annotations_.emplace(
+      std::type_index(typeid(x)), std::move(a));
+  if (inserted && it->second->indexed_) {
+    CountNamesLocked(*entry->second, 1);
+  }
+}
+
+bool ProcessTree::HasAnnotation(const Pid p, std::string_view name) const {
+  absl::ReaderMutexLock lock(mtx_);
+  auto proc = GetLocked(p);
+  if (!proc) return false;
+  for (const auto& [_, annotation] : (*proc)->annotations_) {
+    if (annotation->Has(name)) return true;
+  }
+  return false;
 }
 
 std::optional<::santa::telemetry::v1::Annotations>
@@ -346,9 +432,18 @@ ProcessTree::ExportAnnotations(const Pid p) {
   }
 
   ::santa::telemetry::v1::Annotations a;
+  bool exported = false;
   for (const auto& annotation : annotations) {
-    if (auto x = annotation->Proto(); x) a.MergeFrom(*x);
+    if (auto x = annotation->Proto(); x) {
+      a.MergeFrom(*x);
+      exported = true;
+    }
   }
+  // A configured annotator can hold only agent markers, which have no proto.
+  if (!exported) return std::nullopt;
+  auto* names = a.mutable_cel();
+  std::sort(names->begin(), names->end());
+  names->erase(std::unique(names->begin(), names->end()), names->end());
   return a;
 }
 
@@ -425,7 +520,8 @@ void ProcessTree::DebugDumpLocked(std::ostream& stream, int depth,
 #endif
 
 absl::StatusOr<std::shared_ptr<ProcessTree>> CreateTree(
-    std::vector<std::unique_ptr<Annotator>> annotations) {
+    std::vector<std::unique_ptr<Annotator>> annotations,
+    std::function<void(EventKind)> on_late_insert) {
   absl::flat_hash_set<std::type_index> seen;
   for (const auto& annotator : annotations) {
     // Dereference: typeid on the unique_ptr itself is the same static type for
@@ -437,7 +533,9 @@ absl::StatusOr<std::shared_ptr<ProcessTree>> CreateTree(
     }
   }
 
-  auto tree = std::make_shared<ProcessTree>(std::move(annotations));
+  auto tree = std::make_shared<ProcessTree>(std::move(annotations),
+                                            /*removal_grace_ticks=*/0,
+                                            std::move(on_late_insert));
   if (auto status = tree->Backfill(); !status.ok()) {
     return status;
   }

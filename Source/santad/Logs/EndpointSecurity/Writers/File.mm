@@ -15,6 +15,9 @@
 
 #include "Source/santad/Logs/EndpointSecurity/Writers/File.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <memory>
 
@@ -86,11 +89,11 @@ File::~File() {
 
 // IMPORTANT: Not thread safe.
 void File::OpenFileHandleSerialized() {
-  NSFileManager* fm = [NSFileManager defaultManager];
-  if (![fm fileExistsAtPath:path_]) {
-    [fm createFileAtPath:path_ contents:nil attributes:nil];
-  }
-  file_handle_ = [NSFileHandle fileHandleForWritingAtPath:path_];
+  // A new log is owner-only. open(2) sets the mode as it creates the file, so no other account can
+  // open it first. An existing log keeps its mode, which newsyslog sets when it rotates the log.
+  int fd = open(path_.UTF8String, O_WRONLY | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+  file_handle_ =
+      fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES] : nil;
   [file_handle_ seekToEndOfFile];
 }
 

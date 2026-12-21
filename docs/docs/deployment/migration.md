@@ -88,11 +88,12 @@ The terminated Google Santa entry will be cleared on the next reboot. In a
 terminated state, Google Santa does not affect NPS Santa.
 
 You should also verify that `santactl version` reports the NPS Santa version
-that you installed:
+that you installed, signed by North Pole Security:
 
 ```shell
 $ santactl version
-santad          | 2025.3 (build 94)
-santactl        | 2025.3 (build 94)
-SantaGUI        | 2025.3 (build 94)
+santad               | 2025.3 (build 94)
+santactl             | 2025.3 (build 94)
+SantaGUI             | 2025.3 (build 94)
+Signed by            | North Pole Security, Inc. (ZMCG7MLDV9)
 ```

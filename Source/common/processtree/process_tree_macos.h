@@ -18,10 +18,28 @@
 
 #include <bsm/libbsm.h>
 
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Source/common/processtree/process.h"
+#include "absl/functional/function_ref.h"
+#include "absl/status/statusor.h"
+
 namespace santa::santad::process_tree {
 
 // Create a struct pid from the given audit token.
 struct Pid PidFromAuditToken(const audit_token_t& tok);
+
+// Parses a KERN_PROCARGS2 buffer and returns argv. Calls on_env with each
+// "NAME=value" entry of envp.
+absl::StatusOr<std::vector<std::string>> ParseProcArgs(
+    std::string_view args, absl::FunctionRef<void(std::string_view)> on_env);
+
+// Calls on_env with each envp entry of the running process. Returns false if
+// the process cannot be read or is no longer the process named by pid.
+bool ProcessEnvironmentForPID(struct Pid pid,
+                              absl::FunctionRef<void(std::string_view)> on_env);
 
 }  // namespace santa::santad::process_tree
 

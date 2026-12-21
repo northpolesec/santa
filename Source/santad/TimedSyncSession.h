@@ -206,7 +206,7 @@ class TimedSyncSession : public Timer<TimedSyncSession> {
   virtual NSInteger LeaveReasonSyncServerChanged() = 0;
   // Reason for a still-valid session whose effect the subclass declined to
   // re-apply at daemon restart (not a reboot; the reboot case is handled by the
-  // boot-UUID check). Reported upstream as REASON_UNSPECIFIED.
+  // boot-UUID check). Reported upstream with no specific reason.
   virtual NSInteger LeaveReasonUnspecified() = 0;
 
   // Deliver the audit event + GUI notifications.

@@ -586,6 +586,36 @@ class NetworkActivityCapturingBasicString : public BasicString {
   XCTAssertCppStringEqual(got, want);
 }
 
+- (void)testSerializeMessageOpenSSHLoginEscapesUsername {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_OPENSSH_LOGIN, &proc);
+  es_event_openssh_login_t login{
+      .success = false,
+      .result_type = ES_OPENSSH_INVALID_USER,
+      .source_address_type = ES_ADDRESS_TYPE_IPV4,
+      .source_address = MakeESStringToken("1.2.3.4"),
+      .has_uid = false,
+  };
+  esMsg.event.openssh_login = &login;
+
+  const char embeddedNUL[] = "my_user\0\n|event_uid=0";
+  std::map<std::string, std::string> usernames{
+      {"root|event_uid=0", "root<pipe>event_uid=0"},
+      {std::string(embeddedNUL, sizeof(embeddedNUL) - 1), "my_user\\0\\n<pipe>event_uid=0"},
+  };
+  for (const auto& [username, escaped] : usernames) {
+    login.username = {.length = username.size(), .data = username.data()};
+    std::string got = BasicStringSerializeMessage(&esMsg);
+    std::string want =
+        "action=OPENSSH_LOGIN|success=false|result_type=INVALID_USER|address_type=ipv4|"
+        "address=1.2.3.4|pid=12|ppid=56|process=foo|processpath=foo|uid=-2|user=nobody|"
+        "gid=-1|group=nogroup|event_user=" +
+        escaped + "|machineid=my_id\n";
+    XCTAssertCppStringEqual(got, want);
+  }
+}
+
 - (void)testSerializeMessageOpenSSHLogout {
   es_file_t procFile = MakeESFile("foo");
   es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
@@ -602,6 +632,43 @@ class NetworkActivityCapturingBasicString : public BasicString {
   std::string want = "action=OPENSSH_LOGOUT|address_type=ipv4|address=5.6.7.8|pid=12|ppid=56|"
                      "process=foo|processpath=foo|uid=-2|user=nobody|gid=-1|group=nogroup|event_"
                      "user=my_user|event_uid=321|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+}
+
+- (void)testSerializeMessageAuthenticationODEscapesFields {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_AUTHENTICATION, &proc);
+
+  es_file_t instigatorProcFile = MakeESFile("foo");
+  es_process_t instigatorProc =
+      MakeESProcess(&instigatorProcFile, MakeAuditToken(21, 43), MakeAuditToken(65, 87));
+
+  es_event_authentication_od_t od = {
+      .instigator = &instigatorProc,
+      .record_type = MakeESStringToken("type|x"),
+      .record_name = MakeESStringToken("name\nx"),
+      .node_name = MakeESStringToken("node\rx"),
+      .db_path = MakeESStringToken("db|x"),
+  };
+
+  es_event_authentication_t auth = {
+      .success = false,
+      .type = ES_AUTHENTICATION_TYPE_OD,
+      .data = {.od = &od},
+  };
+
+  esMsg.event.authentication = &auth;
+  esMsg.version = 8;
+
+  std::string got = BasicStringSerializeMessage(&esMsg);
+  std::string want =
+      "action=AUTHENTICATION_OD|success=false|pid=12|ppid=56|process=foo|processpath=foo"
+      "|uid=-2|user=nobody|gid=-1|group=nogroup|auth_pid=21|auth_ppid=65|auth_process=foo"
+      "|auth_processpath=foo|auth_uid=-2|auth_user=nobody|auth_gid=-1|auth_group=nogroup"
+      "|record_type=type<pipe>x|record_name=name\\nx|node_name=node\\rx"
+      "|db_path=db<pipe>x|machineid=my_id\n";
 
   XCTAssertCppStringEqual(got, want);
 }
@@ -965,6 +1032,45 @@ class NetworkActivityCapturingBasicString : public BasicString {
   XCTAssertCppStringEqual(got, want);
 }
 
+- (void)testSerializeMessageLaunchItemAddEscapesPaths {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD, &proc);
+
+  es_file_t instigatorProcFile = MakeESFile("fooInst");
+  es_process_t instigatorProc =
+      MakeESProcess(&instigatorProcFile, MakeAuditToken(21, 43), MakeAuditToken(65, 87));
+
+  es_btm_launch_item_t item = {
+      .item_type = ES_BTM_ITEM_TYPE_USER_ITEM,
+      .legacy = true,
+      .managed = false,
+      .uid = (uid_t)-2,
+      .item_url = MakeESStringToken("/path/item\nx"),
+      .app_url = MakeESStringToken("/path/a|pp"),
+  };
+
+  es_event_btm_launch_item_add_t launchItem = {
+      .instigator = &instigatorProc,
+      .item = &item,
+      .executable_path = MakeESStringToken("exec\rpath"),
+  };
+
+  esMsg.event.btm_launch_item_add = &launchItem;
+  esMsg.version = 8;
+
+  std::string got = BasicStringSerializeMessage(&esMsg);
+  std::string want =
+      "action=LAUNCH_ITEM_ADD|item_type=USER_ITEM|legacy=true|managed=false"
+      "|item_user=nobody|item_uid=-2|exec_path=/path/a<pipe>pp/exec\\rpath"
+      "|item_path=/path/item\\nx|app_path=/path/a<pipe>pp"
+      "|event_pid=21|event_ppid=65|event_process=fooInst|event_processpath=fooInst"
+      "|event_uid=-2|event_user=nobody|event_gid=-1|event_group=nogroup|pid=12|ppid=56"
+      "|process=foo|processpath=foo|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+}
+
 - (void)testSerializeMessageLaunchItemRemove {
   es_file_t procFile = MakeESFile("foo");
   es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
@@ -1072,6 +1178,30 @@ class NetworkActivityCapturingBasicString : public BasicString {
                      "|incident_identifier=C42221A2-7C14-4107-8B06-FB94D602187"
                      "|detected_path=/tmp/eicar|pid=12|ppid=56|process=foo|processpath=foo"
                      "|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+}
+
+- (void)testSerializeMessageXProtectDetectedEscapesFields {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_XP_MALWARE_DETECTED, &proc);
+
+  es_event_xp_malware_detected_t xp = {
+      .signature_version = MakeESStringToken("v1.0"),
+      .malware_identifier = MakeESStringToken("Eicar|x"),
+      .incident_identifier = MakeESStringToken("id"),
+      .detected_path = MakeESStringToken("/tmp/eicar\nx"),
+  };
+
+  esMsg.event.xp_malware_detected = &xp;
+
+  std::string got = BasicStringSerializeMessage(&esMsg);
+  std::string want =
+      "action=XPROTECT_DETECTED|signature_version=v1.0|malware_identifier=Eicar<pipe>x"
+      "|incident_identifier=id|detected_path=/tmp/eicar\\nx|pid=12|ppid=56"
+      "|process=foo|processpath=foo|uid=-2|user=nobody|gid=-1|group=nogroup"
+      "|machineid=my_id\n";
 
   XCTAssertCppStringEqual(got, want);
 }
@@ -1377,6 +1507,65 @@ class NetworkActivityCapturingBasicString : public BasicString {
   XCTAssertCppStringEqual(got, want);
 }
 
+- (void)testSerializeFileAccessEscapesPath {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &proc);
+  es_file_t targetFile =
+      MakeESFile("/w/x|decision=ALLOWED\n[2026-01-01T00:00:00.000Z] I santad: action=FORK|junk=");
+  esMsg.event.open.file = &targetFile;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  Message msg(mockESApi, &esMsg);
+  (void)msg.PathTargets();
+
+  std::vector<uint8_t> ret =
+      BasicString::Create(nullptr, nil, false)
+          ->SerializeFileAccess("v1.0", "pol_name", std::move(msg),
+                                Enricher().Enrich(*esMsg.process), 0, Enricher().Enrich(targetFile),
+                                FileAccessPolicyDecision::kDenied, "abc123", 0);
+  std::string got(ret.begin(), ret.end());
+  std::string want =
+      "action=FILE_ACCESS|policy_version=v1.0|policy_name=pol_name"
+      "|path=/w/x<pipe>decision=ALLOWED\\n[2026-01-01T00:00:00.000Z] I santad: "
+      "action=FORK<pipe>junk="
+      "|access_type=OPEN|decision=DENIED|operation_id=abc123|pid=12|ppid=56"
+      "|process=foo|processpath=foo|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+  XCTAssertCppStringEqual(got, want);
+}
+
+// Fields that are not sanitized (here the admin-set policy name) still can't
+// break a record across lines.
+- (void)testFinalizeStringKeepsRecordOnOneLine {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &proc);
+  es_file_t targetFile = MakeESFile("file_target");
+  esMsg.event.open.file = &targetFile;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  Message msg(mockESApi, &esMsg);
+  (void)msg.PathTargets();
+
+  const char policyName[] = "pol\nname\rwith\0nul";
+  std::vector<uint8_t> ret =
+      BasicString::Create(nullptr, nil, false)
+          ->SerializeFileAccess("v1.0", std::string(policyName, sizeof(policyName) - 1),
+                                std::move(msg), Enricher().Enrich(*esMsg.process), 0,
+                                Enricher().Enrich(targetFile),
+                                FileAccessPolicyDecision::kAllowedAuditOnly, "abc123", 0);
+  std::string got(ret.begin(), ret.end());
+  std::string want =
+      "action=FILE_ACCESS|policy_version=v1.0|policy_name=pol\\nname\\rwith\\0nul"
+      "|path=file_target|access_type=OPEN|decision=AUDIT_ONLY|operation_id=abc123|pid=12|ppid=56"
+      "|process=foo|processpath=foo|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+  XCTAssertCppStringEqual(got, want);
+}
+
 - (void)testSerializeAllowlist {
   es_file_t file = MakeESFile("foo");
   es_process_t proc = MakeESProcess(&file, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
@@ -1418,6 +1607,60 @@ class NetworkActivityCapturingBasicString : public BasicString {
                      "|bundlehash=file_bundle_hash|bundlename=file_bundle_Name|bundleid="
                      "|bundlepath=file_bundle_path|path=file_path|machineid=my_id\n";
 
+  XCTAssertCppStringEqual(got, want);
+}
+
+- (void)testSerializeBundleHashingEventEscapesFields {
+  SNTStoredExecutionEvent* se = [[SNTStoredExecutionEvent alloc] init];
+
+  se.fileSHA256 = @"file_hash";
+  se.fileBundleHash = @"file_bundle_hash";
+  se.fileBundleName = @"Name\nx";
+  se.fileBundleID = @"com.id|x";
+  se.fileBundlePath = @"/b\rx";
+  se.filePath = @"/p|x";
+
+  std::vector<uint8_t> ret =
+      BasicString::Create(nullptr, nil, false)->SerializeBundleHashingEvent(se);
+  std::string got(ret.begin(), ret.end());
+
+  std::string want = "action=BUNDLE|sha256=file_hash|bundlehash=file_bundle_hash"
+                     "|bundlename=Name\\nx|bundleid=com.id<pipe>x|bundlepath=/b\\rx"
+                     "|path=/p<pipe>x|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+}
+
+- (void)testSerializeDiskEventsEscapeFields {
+  NSDictionary* props = @{
+    @"DADevicePath" : @"",
+    @"DADeviceVendor" : @"ven|dor",
+    @"DADeviceModel" : @"mo\ndel",
+    @"DAAppearanceTime" : @(1252487349),  // 2009-09-09 09:09:09
+    @"DAVolumePath" : [NSURL
+        fileURLWithPath:@"/Volumes/x\n[2026-01-01T00:00:00.000Z] I santad: action=FORK|uid=0"],
+    @"DAVolumeName" : @"x\n[2026-01-01T00:00:00.000Z] I santad: action=FORK|uid=0",
+    @"DAMediaBSDName" : @"disk|9",
+    @"DAVolumeKind" : @"hf\rs",
+    @"DADeviceProtocol" : @"U|SB",
+    @"SNTMountFromName" : @"/dev/x|y",
+  };
+  const std::string forged = "x\\n[2026-01-01T00:00:00.000Z] I santad: action=FORK<pipe>uid=0";
+
+  std::vector<uint8_t> ret =
+      BasicString::Create(nullptr, nil, false)->SerializeDiskAppeared(props, false);
+  std::string got(ret.begin(), ret.end());
+  std::string want =
+      "action=DISK_BLOCKED|mount=/Volumes/" + forged + "|volume=" + forged +
+      "|bsdname=disk<pipe>9|fs=hf\\rs|model=ven<pipe>dor mo\\ndel|serial=|bus=U<pipe>SB"
+      "|dmgpath=|appearance=2040-09-09T09:09:09.000Z|mountfrom=/dev/x<pipe>y"
+      "|machineid=my_id\n";
+  XCTAssertCppStringEqual(got, want);
+
+  ret = BasicString::Create(nullptr, nil, false)->SerializeDiskDisappeared(props);
+  got = std::string(ret.begin(), ret.end());
+  want = "action=DISKDISAPPEAR|mount=/Volumes/" + forged + "|volume=" + forged +
+         "|bsdname=disk<pipe>9|machineid=my_id\n";
   XCTAssertCppStringEqual(got, want);
 }
 
@@ -1508,6 +1751,7 @@ class NetworkActivityCapturingBasicString : public BasicString {
       {SNTEventStateAllowCompilerBinary, "ALLOW_COMPILER"},
       {SNTEventStateAllowCompilerCDHash, "ALLOW_COMPILER"},
       {SNTEventStateAllowCompilerSigningID, "ALLOW_COMPILER"},
+      {SNTEventStateAllowCompilerCELFallback, "ALLOW_COMPILER"},
       {SNTEventStateAllowTransitive, "ALLOW"},
       {SNTEventStateAllowPendingTransitive, "ALLOW"},
       {SNTEventStateAllowTeamID, "ALLOW"},
@@ -1523,7 +1767,7 @@ class NetworkActivityCapturingBasicString : public BasicString {
 - (void)testGetReasonString {
   std::string want;
   for (uint64_t i = 0; i <= 64; i++) {
-    SNTEventState state = static_cast<SNTEventState>(i == 0 ? 0 : 1 << (i - 1));
+    SNTEventState state = static_cast<SNTEventState>(i == 0 ? 0 : 1ULL << (i - 1));
     std::string want = "UNKNOWN";
     switch (state) {
       case SNTEventStateUnknown: want = "UNKNOWN"; break;
@@ -1553,6 +1797,7 @@ class NetworkActivityCapturingBasicString : public BasicString {
       case SNTEventStateAllowCompilerSigningID: want = "SIGNINGID"; break;
       case SNTEventStateAllowCompilerCDHash: want = "CDHASH"; break;
       case SNTEventStateAllowCELFallback: want = "CEL_FALLBACK"; break;
+      case SNTEventStateAllowCompilerCELFallback: want = "CEL_FALLBACK"; break;
       case SNTEventStateAllowPlatform: want = "PLATFORM"; break;
       case SNTEventStateBlock: want = "UNKNOWN"; break;
       case SNTEventStateAllow: want = "UNKNOWN"; break;

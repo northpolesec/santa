@@ -28,6 +28,7 @@
 #import "Source/common/SNTLiteDetector.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/SNTProcessAnnotator.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTSyncConstants.h"
@@ -273,6 +274,7 @@ static NSString* const kEntitlementsTeamIDFilterKey = @"EntitlementsTeamIDFilter
 static NSString* const kTelemetryFilterExpressionsKey = @"TelemetryFilterExpressions";
 static NSString* const kBinaryUploadFilterExpressionsKey = @"BinaryUploadFilterExpressions";
 static NSString* const kCELFallbackRulesKey = @"CELFallbackRules";
+static NSString* const kProcessAnnotatorsKey = @"ProcessAnnotators";
 
 static NSString* const kOnStartUSBOptions = @"OnStartUSBOptions";
 
@@ -389,6 +391,7 @@ static NSString* const kPushTokenChainKey = @"PushTokenChain";
       kTelemetryFilterExpressionsKey : array,
       kBinaryUploadFilterExpressionsKey : array,
       kCELFallbackRulesKey : data,
+      kProcessAnnotatorsKey : data,
       kEventDetailURLKey : string,
       kEventDetailTextKey : string,
       kFileAccessEventDetailURLKey : string,
@@ -961,6 +964,10 @@ static SNTConfigurator* sharedConfigurator = nil;
 
 + (NSSet*)keyPathsForValuesAffectingBinaryUploadFilterExpressions {
   return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingProcessAnnotators {
+  return [self syncStateSet];
 }
 
 + (NSSet*)keyPathsForValuesAffectingCelFallbackRules {
@@ -1958,8 +1965,10 @@ static SNTConfigurator* sharedConfigurator = nil;
   return YES;
 }
 
+// "" removes the synced policy so the profile governs. ActionFromString would read it as Allow.
 - (void)setSyncServerRemovableMediaAction:(nullable NSString*)action {
-  [self updateSyncStateForKey:kRemovableMediaActionKey value:action];
+  [self updateSyncStateForKey:kRemovableMediaActionKey value:action.length ? action : nil];
+  if (!action.length) [self updateSyncStateForKey:kRemovableMediaRemountFlagsKey value:nil];
 }
 
 - (SNTRemovableMediaAction)removableMediaAction {
@@ -2004,7 +2013,9 @@ static SNTConfigurator* sharedConfigurator = nil;
 }
 
 - (void)setSyncServerEncryptedRemovableMediaAction:(nullable NSString*)action {
-  [self updateSyncStateForKey:kEncryptedRemovableMediaActionKey value:action];
+  [self updateSyncStateForKey:kEncryptedRemovableMediaActionKey value:action.length ? action : nil];
+  if (!action.length)
+    [self updateSyncStateForKey:kEncryptedRemovableMediaRemountFlagsKey value:nil];
 }
 
 - (SNTRemovableMediaAction)encryptedRemovableMediaAction {
@@ -2477,6 +2488,19 @@ static BOOL HoldsSyncedSettings(NSDictionary* syncState) {
 - (void)setSyncServerBinaryUploadFilterExpressions:(NSArray<NSString*>*)expressions {
   [self updateSyncStateForKey:kBinaryUploadFilterExpressionsKey
                         value:EnsureArrayOfStrings(expressions)];
+}
+
+- (NSArray<SNTProcessAnnotator*>*)processAnnotators {
+  return [SNTProcessAnnotator deserializeArray:self.processAnnotatorsData];
+}
+
+- (NSData*)processAnnotatorsData {
+  return self.syncState[kProcessAnnotatorsKey];
+}
+
+- (void)setSyncServerProcessAnnotators:(NSArray<SNTProcessAnnotator*>*)annotators {
+  [self updateSyncStateForKey:kProcessAnnotatorsKey
+                        value:[SNTProcessAnnotator serializeArray:annotators]];
 }
 
 - (NSArray<SNTCELFallbackRule*>*)celFallbackRules {

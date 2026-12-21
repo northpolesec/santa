@@ -150,9 +150,10 @@ everything _should_ work but we cannot offer support for it.
 You can check that Santa is installed and running using `santactl`:
 
 ```shell title="santactl version"
-santad          | 2025.3 (build 97)
-santactl        | 2025.3 (build 97)
-SantaGUI        | 2025.3 (build 97)
+santad               | 2025.3 (build 97)
+santactl             | 2025.3 (build 97)
+SantaGUI             | 2025.3 (build 97)
+Signed by            | North Pole Security, Inc. (ZMCG7MLDV9)
 ```
 
 ```shell title="santactl status"

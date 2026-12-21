@@ -542,6 +542,7 @@ objc_library(
     deps = [
         ":SNTCommonEnums",
         ":SantaVnode",
+        "//Source/common/cel:Annotation",
     ],
 )
 
@@ -592,6 +593,7 @@ objc_library(
         ":SNTLiteDetector",
         ":SNTLogging",
         ":SNTModeTransition",
+        ":SNTProcessAnnotator",
         ":SNTRule",
         ":SNTStrengthify",
         ":SNTSystemInfo",
@@ -612,6 +614,7 @@ objc_library(
         ":SNTCommonEnums",
         ":SNTExportConfiguration",
         ":SNTModeTransition",
+        ":SNTProcessAnnotator",
         ":SNTTemporaryAdminPolicy",
         "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
@@ -625,6 +628,7 @@ santa_unit_test(
         ":SNTConfigBundle",
         ":SNTExportConfiguration",
         ":SNTModeTransition",
+        ":SNTProcessAnnotator",
         ":SNTTemporaryAdminPolicy",
         "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
@@ -742,6 +746,23 @@ objc_library(
 objc_library(
     name = "Unit",
     hdrs = ["Unit.h"],
+)
+
+cc_library(
+    name = "ProcessAnnotatorConfig",
+    hdrs = ["ProcessAnnotatorConfig.h"],
+)
+
+objc_library(
+    name = "SNTProcessAnnotator",
+    srcs = ["SNTProcessAnnotator.mm"],
+    hdrs = ["SNTProcessAnnotator.h"],
+    sdk_frameworks = ["Foundation"],
+    deps = [
+        ":CoderMacros",
+        ":ProcessAnnotatorConfig",
+        ":SNTLogging",
+    ],
 )
 
 objc_library(
@@ -1382,6 +1403,9 @@ santa_unit_test(
         ":SNTCommonEnums",
         ":SNTConfigState",
         ":SNTConfigurator",
+        ":SNTKVOManager",
+        ":SNTProcessAnnotator",
+        "//Source/common/processtree:SNTEndpointSecurityAdapter",
         "@OCMock",
     ],
 )

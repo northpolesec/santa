@@ -183,9 +183,9 @@ NSTimeInterval MachSecondsBetween(uint64_t earlier, uint64_t later) {
 
 }  // namespace
 
-// A CEL expression that compiles under CELv2, so the rule table accepts the
-// rules these tests insert. The text is never evaluated or hashed here.
-static NSString* const kCELExpr = @"euid == 0 ? REQUIRE_TOUCHID : ALLOWLIST";
+// A CEL expression that compiles, so the rule table accepts the rules these
+// tests insert. The text is never evaluated or hashed here.
+static NSString* const kCELExpr = @"euid == 0 ? BLOCKLIST : ALLOWLIST";
 
 // The server-assigned id the rules and entries below share, and a second one
 // standing for an edited rule.
@@ -358,7 +358,7 @@ static NSString* const kOtherBootSessionUUID = @"6A2B4C8E-0000-0000-0000-0000000
   SNTRule* rule = [[SNTRule alloc] init];
   rule.identifier = identifier;
   rule.type = type;
-  rule.state = SNTRuleStateCELv2;
+  rule.state = SNTRuleStateCEL;
   rule.celExpr = kCELExpr;
   rule.ruleId = ruleId;
 

@@ -58,6 +58,16 @@ std::shared_ptr<const Annotator> CELAnnotator::Propagate(
   return std::make_shared<const CELAnnotator>(std::move(surviving));
 }
 
+void CELAnnotator::ForEachIndexedName(
+    absl::FunctionRef<void(std::string_view)> f) const {
+  for (const auto& [name, entry] : entries_) {
+    if (entry.session) {
+      continue;
+    }
+    f(name);
+  }
+}
+
 std::optional<ptpb::Annotations> CELAnnotator::Proto() const {
   if (entries_.empty()) {
     return std::nullopt;
@@ -89,6 +99,7 @@ void AddCELAnnotation(ProcessTree& tree, const struct Pid p,
     return;
   }
 
+  entry.source_pid = p.pid;
   tree.UpdateAnnotation<CELAnnotator>(
       p,
       [&](const CELAnnotator* current) -> std::shared_ptr<const CELAnnotator> {
@@ -96,6 +107,10 @@ void AddCELAnnotation(ProcessTree& tree, const struct Pid p,
         if (current) {
           auto it = current->entries().find(name);
           if (it != current->entries().end()) {
+            // A literal request keeps the name queryable by
+            // annotation_exists(), even if a later {session} expansion
+            // produces the same name.
+            entry.session = entry.session && it->second.session;
             if (it->second == entry) {
               // Already set with this propagation; leave the annotation (and
               // the shared_ptr any descendant may hold) alone.

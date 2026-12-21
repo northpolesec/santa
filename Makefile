@@ -38,4 +38,14 @@ compile_commands:
 	bazel build --keep_going //Source/...
 	bazel run :refresh_compile_commands
 
-.PHONY: fmt build test devrelease reload clean realclean compile_commands
+STUBS = --override_module=santanetd=$(CURDIR)/stubs/santanetd \
+  --override_module=santa_internal=$(CURDIR)/stubs/santa_internal
+
+# Public targets must not depend on the celv2 proto. Under the stubs, any path
+# to it is an error.
+check-public-protos:
+	bazel query $(STUBS) 'deps(//...)' > /dev/null
+	@p=$$(bazel query $(STUBS) 'somepath(//..., @northpolesec_protos//celv2:v2_proto)') || exit 1; \
+	if [ -n "$$p" ]; then echo "Public targets depend on celv2:"; echo "$$p"; exit 1; fi
+
+.PHONY: fmt build test devrelease reload clean realclean compile_commands check-public-protos

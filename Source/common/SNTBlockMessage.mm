@@ -26,8 +26,13 @@
 // Percent-encode a string so it is safe in both URL path and query positions.
 // Only RFC 3986 unreserved characters (ALPHA / DIGIT / "-" / "." / "_" / "~")
 // are left unencoded, since admin-controlled templates may place values in either.
-static NSString* PercentEncodeTemplateValue(NSString* value) {
-  if (!value) return nil;
+// A missing value becomes an empty string: a placeholder left in the URL would reach the
+// receiver as literal text, or as a stray byte where it starts with hex digits (%cdhash%).
+static NSString* EncodedValue(NSString* value) {
+  // A whole value of "." or ".." in a path segment is a dot segment, which the browser resolves,
+  // so the URL would open a different page. Browsers also resolve "%2E", so encoding can't help.
+  if ([value isEqualToString:@"."] || [value isEqualToString:@".."]) return @"";
+
   static NSCharacterSet* allowed;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
@@ -38,15 +43,7 @@ static NSString* PercentEncodeTemplateValue(NSString* value) {
     [chars addCharactersInString:@"-._~"];
     allowed = [chars copy];
   });
-  return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed];
-}
-
-static id EncodedValueOrNull(id value) {
-  if (!value) return [NSNull null];
-  if ([value isKindOfClass:[NSString class]]) {
-    return PercentEncodeTemplateValue(value) ?: [NSNull null];
-  }
-  return value;
+  return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
 }
 
 @implementation SNTBlockMessage
@@ -75,7 +72,7 @@ static id EncodedValueOrNull(id value) {
   //
   // Cache on the exact HTML instead. The message is a pure function of the event and config, so
   // a re-render is always a hit and only a genuinely new message pays for a parse.
-  // ponytail: NSCache, which is already thread-safe; no lock of our own.
+  // NSCache is already thread-safe, so there is no lock of our own.
   static NSCache<NSString*, NSAttributedString*>* cache;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
@@ -306,9 +303,7 @@ static id EncodedValueOrNull(id value) {
   __block NSString* formatStr = str;
 
   [replacements enumerateKeysAndObjectsUsingBlock:^(NSString* key, NSString* value, BOOL* stop) {
-    if ((id)value != [NSNull null]) {
-      formatStr = [formatStr stringByReplacingOccurrencesOfString:key withString:value];
-    }
+    formatStr = [formatStr stringByReplacingOccurrencesOfString:key withString:value];
   }];
 
   return formatStr;
@@ -322,6 +317,9 @@ static id EncodedValueOrNull(id value) {
 //   %bundle_or_file_identifier% - The hash of the bundle containing this file or the file itself,
 //                                 if no bundle hash is present.
 //   %file_bundle_id%            - The bundle id of the binary, if any.
+//   %application_name%          - The name the block dialog shows: the bundle name, or the
+//                                 file name when there is none or contentAttributesUnverified
+//                                 is set.
 //   %team_id%                   - The Team ID if present in the signature information.
 //   %signing_id%                - The Signing ID if present in the signature information.
 //   %cdhash%                    - If signed, the CDHash.
@@ -335,20 +333,20 @@ static id EncodedValueOrNull(id value) {
 + (NSDictionary*)eventDetailTemplateMappingForEvent:(SNTStoredExecutionEvent*)event {
   SNTConfigurator* config = [SNTConfigurator configurator];
   return @{
-    @"%file_sha%" :
-        EncodedValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
-    @"%file_identifier%" : EncodedValueOrNull(event.fileSHA256),
+    @"%file_sha%" : EncodedValue(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
+    @"%file_identifier%" : EncodedValue(event.fileSHA256),
     @"%bundle_or_file_identifier%" :
-        EncodedValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
-    @"%username%" : EncodedValueOrNull(event.executingUser),
-    @"%file_bundle_id%" : EncodedValueOrNull(event.fileBundleID),
-    @"%team_id%" : EncodedValueOrNull(event.teamID),
-    @"%signing_id%" : EncodedValueOrNull(event.signingID),
-    @"%cdhash%" : EncodedValueOrNull(event.cdhash),
-    @"%machine_id%" : EncodedValueOrNull(config.machineID),
-    @"%hostname%" : EncodedValueOrNull([SNTSystemInfo longHostname]),
-    @"%uuid%" : EncodedValueOrNull([SNTSystemInfo hardwareUUID]),
-    @"%serial%" : EncodedValueOrNull([SNTSystemInfo serialNumber]),
+        EncodedValue(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
+    @"%username%" : EncodedValue(event.executingUser),
+    @"%file_bundle_id%" : EncodedValue(event.fileBundleID),
+    @"%application_name%" : EncodedValue(event.applicationName),
+    @"%team_id%" : EncodedValue(event.teamID),
+    @"%signing_id%" : EncodedValue(event.signingID),
+    @"%cdhash%" : EncodedValue(event.cdhash),
+    @"%machine_id%" : EncodedValue(config.machineID),
+    @"%hostname%" : EncodedValue([SNTSystemInfo longHostname]),
+    @"%uuid%" : EncodedValue([SNTSystemInfo hardwareUUID]),
+    @"%serial%" : EncodedValue([SNTSystemInfo serialNumber]),
   };
 }
 
@@ -371,18 +369,18 @@ static id EncodedValueOrNull(id value) {
 //
 + (NSDictionary*)fileAccessEventDetailTemplateMappingForEvent:(SNTStoredFileAccessEvent*)event {
   return @{
-    @"%rule_version%" : EncodedValueOrNull(event.ruleVersion),
-    @"%rule_name%" : EncodedValueOrNull(event.ruleName),
-    @"%accessed_path%" : EncodedValueOrNull(event.accessedPath),
-    @"%file_identifier%" : EncodedValueOrNull(event.process.fileSHA256),
-    @"%username%" : EncodedValueOrNull(event.process.executingUser),
-    @"%team_id%" : EncodedValueOrNull(event.process.teamID),
-    @"%signing_id%" : EncodedValueOrNull(event.process.signingID),
-    @"%cdhash%" : EncodedValueOrNull(event.process.cdhash),
-    @"%machine_id%" : EncodedValueOrNull([[SNTConfigurator configurator] machineID]),
-    @"%hostname%" : EncodedValueOrNull([SNTSystemInfo longHostname]),
-    @"%uuid%" : EncodedValueOrNull([SNTSystemInfo hardwareUUID]),
-    @"%serial%" : EncodedValueOrNull([SNTSystemInfo serialNumber]),
+    @"%rule_version%" : EncodedValue(event.ruleVersion),
+    @"%rule_name%" : EncodedValue(event.ruleName),
+    @"%accessed_path%" : EncodedValue(event.accessedPath),
+    @"%file_identifier%" : EncodedValue(event.process.fileSHA256),
+    @"%username%" : EncodedValue(event.process.executingUser),
+    @"%team_id%" : EncodedValue(event.process.teamID),
+    @"%signing_id%" : EncodedValue(event.process.signingID),
+    @"%cdhash%" : EncodedValue(event.process.cdhash),
+    @"%machine_id%" : EncodedValue([[SNTConfigurator configurator] machineID]),
+    @"%hostname%" : EncodedValue([SNTSystemInfo longHostname]),
+    @"%uuid%" : EncodedValue([SNTSystemInfo hardwareUUID]),
+    @"%serial%" : EncodedValue([SNTSystemInfo serialNumber]),
   };
 }
 
@@ -454,19 +452,19 @@ static id EncodedValueOrNull(id value) {
 //
 + (NSDictionary*)networkFlowEventDetailTemplateMappingForEvent:(SNTStoredNetworkFlowEvent*)event {
   return @{
-    @"%rule_name%" : EncodedValueOrNull(event.ruleName),
-    @"%remote_hostname%" : EncodedValueOrNull(event.hostname),
-    @"%remote_address%" : EncodedValueOrNull(event.remoteAddress),
-    @"%remote_port%" : EncodedValueOrNull(@(event.remotePort).stringValue),
-    @"%file_identifier%" : EncodedValueOrNull(event.process.fileSHA256),
-    @"%team_id%" : EncodedValueOrNull(event.process.teamID),
-    @"%signing_id%" : EncodedValueOrNull(event.process.signingID),
-    @"%cdhash%" : EncodedValueOrNull(event.process.cdhash),
-    @"%username%" : EncodedValueOrNull(event.process.executingUser),
-    @"%machine_id%" : EncodedValueOrNull([[SNTConfigurator configurator] machineID]),
-    @"%hostname%" : EncodedValueOrNull([SNTSystemInfo longHostname]),
-    @"%uuid%" : EncodedValueOrNull([SNTSystemInfo hardwareUUID]),
-    @"%serial%" : EncodedValueOrNull([SNTSystemInfo serialNumber]),
+    @"%rule_name%" : EncodedValue(event.ruleName),
+    @"%remote_hostname%" : EncodedValue(event.hostname),
+    @"%remote_address%" : EncodedValue(event.remoteAddress),
+    @"%remote_port%" : EncodedValue(@(event.remotePort).stringValue),
+    @"%file_identifier%" : EncodedValue(event.process.fileSHA256),
+    @"%team_id%" : EncodedValue(event.process.teamID),
+    @"%signing_id%" : EncodedValue(event.process.signingID),
+    @"%cdhash%" : EncodedValue(event.process.cdhash),
+    @"%username%" : EncodedValue(event.process.executingUser),
+    @"%machine_id%" : EncodedValue([[SNTConfigurator configurator] machineID]),
+    @"%hostname%" : EncodedValue([SNTSystemInfo longHostname]),
+    @"%uuid%" : EncodedValue([SNTSystemInfo hardwareUUID]),
+    @"%serial%" : EncodedValue([SNTSystemInfo serialNumber]),
   };
 }
 

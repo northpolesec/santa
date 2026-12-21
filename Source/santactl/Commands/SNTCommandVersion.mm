@@ -13,19 +13,15 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#import <Foundation/Foundation.h>
+#import "Source/santactl/Commands/SNTCommandVersion.h"
 
+#import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/MOLXPCConnection.h"
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTFileInfo.h"
 #import "Source/common/SNTLiteDetector.h"
 #import "Source/common/SNTXPCUnprivilegedControlInterface.h"
-#import "Source/santactl/SNTCommand.h"
-#import "Source/santactl/SNTCommandController.h"
-
-@interface SNTCommandVersion : SNTCommand <SNTCommandProtocol>
-@end
 
 @implementation SNTCommandVersion
 
@@ -44,15 +40,78 @@ REGISTER_COMMAND_NAME(@"version")
 }
 
 + (NSString*)longHelpText {
-  return (@"Show versions of all Santa components.\n"
+  return (@"Show versions of all Santa components and who signed Santa.\n"
           @"  Options:\n"
           @"    --json: Output in JSON format.");
 }
 
 - (void)runWithArguments:(NSArray*)arguments {
-  BOOL isLite = santa::SNTIsLiteInstall();
-  BOOL hasNetd = [[NSFileManager defaultManager] fileExistsAtPath:@(kSantaNetdPath)];
+  if ([arguments containsObject:@"--json"]) {
+    [self printJSON];
+  } else {
+    for (NSString* line in [self versionTableLines]) {
+      printf("%s\n", line.UTF8String);
+    }
+  }
+  exit(0);
+}
 
+- (void)printJSON {
+  NSArray<NSString*>* netdVersions = [self netdVersions];
+  NSMutableDictionary* versions = [@{
+    @"santad" : [self santadVersion],
+    @"santactl" : [self santactlVersion],
+    @"SantaGUI" : [self santaAppVersion],
+    @"signed_by" : [self santadSigner],
+  } mutableCopy];
+
+  if (santa::SNTIsLiteInstall()) {
+    versions[@"edition"] = @"Lite";
+  }
+  if (netdVersions.count > 0) {
+    versions[@"santanetd"] = netdVersions[0];
+  }
+  if (netdVersions.count > 1) {
+    versions[@"santanetd_bundled"] = netdVersions[1];
+  }
+
+  NSData* versionsData = [NSJSONSerialization dataWithJSONObject:versions
+                                                         options:NSJSONWritingPrettyPrinted
+                                                           error:nil];
+  NSString* versionsStr = [[NSString alloc] initWithData:versionsData
+                                                encoding:NSUTF8StringEncoding];
+  printf("%s\n", [versionsStr UTF8String]);
+}
+
+- (NSArray<NSString*>*)versionTableLines {
+  NSMutableArray<NSString*>* lines = [NSMutableArray array];
+  void (^row)(NSString*, NSString*) = ^(NSString* label, NSString* value) {
+    [lines addObject:[NSString stringWithFormat:@"%-20s | %@", label.UTF8String, value]];
+  };
+
+  if (santa::SNTIsLiteInstall()) {
+    row(@"Edition", @"Lite");
+  }
+  row(@"santad", [self santadVersion]);
+  row(@"santactl", [self santactlVersion]);
+  row(@"SantaGUI", [self santaAppVersion]);
+
+  NSArray<NSString*>* netdVersions = [self netdVersions];
+  if (netdVersions.count > 1) {
+    row(@"santanetd (BETA)",
+        [NSString stringWithFormat:@"%@ (bundled: %@)", netdVersions[0], netdVersions[1]]);
+  } else if (netdVersions.count > 0) {
+    row(@"santanetd (BETA)", netdVersions[0]);
+  }
+
+  row(@"Signed by", [self santadSigner]);
+
+  return lines;
+}
+
+// The santanetd versions to show: none if santanetd isn't in use, otherwise the loaded version (or
+// the bundled one if it isn't loaded), followed by the bundled version if it differs.
+- (NSArray<NSString*>*)netdVersions {
   // Best-effort connection to santad for querying santanetd info.
   // Skip XPC queries if the connection fails to avoid unnecessary timeouts.
   NSDictionary* loadedNetdInfo = nil;
@@ -62,57 +121,22 @@ REGISTER_COMMAND_NAME(@"version")
     loadedNetdInfo = [self queryLoadedNetdBundleInfo];
     netExtEnabled = [self queryNetworkExtensionEnabled];
   }
-  NSString* loadedNetdVersion = [self composeVersionsFromDict:loadedNetdInfo];
-  NSString* bundledNetdVersion = hasNetd ? [self santanetdBundledVersion] : @"";
+  NSString* loaded = [self composeVersionsFromDict:loadedNetdInfo];
+  NSString* bundled = [[NSFileManager defaultManager] fileExistsAtPath:@(kSantaNetdPath)]
+                          ? [self santanetdBundledVersion]
+                          : @"";
 
-  if ([arguments containsObject:@"--json"]) {
-    NSMutableDictionary* versions = [@{
-      @"santad" : [self santadVersion],
-      @"santactl" : [self santactlVersion],
-      @"SantaGUI" : [self santaAppVersion],
-    } mutableCopy];
-
-    if (isLite) {
-      versions[@"edition"] = @"Lite";
-    }
-
-    if (loadedNetdVersion.length > 0) {
-      versions[@"santanetd"] = loadedNetdVersion;
-      if (bundledNetdVersion.length > 0 &&
-          ![loadedNetdVersion isEqualToString:bundledNetdVersion]) {
-        versions[@"santanetd_bundled"] = bundledNetdVersion;
-      }
-    } else if (bundledNetdVersion.length > 0 && netExtEnabled) {
-      versions[@"santanetd"] = bundledNetdVersion;
-    }
-
-    NSData* versionsData = [NSJSONSerialization dataWithJSONObject:versions
-                                                           options:NSJSONWritingPrettyPrinted
-                                                             error:nil];
-    NSString* versionsStr = [[NSString alloc] initWithData:versionsData
-                                                  encoding:NSUTF8StringEncoding];
-    printf("%s\n", [versionsStr UTF8String]);
-  } else {
-    if (isLite) {
-      printf("%-20s | %s\n", "Edition", "Lite");
-    }
-    printf("%-20s | %s\n", "santad", [[self santadVersion] UTF8String]);
-    printf("%-20s | %s\n", "santactl", [[self santactlVersion] UTF8String]);
-    printf("%-20s | %s\n", "SantaGUI", [[self santaAppVersion] UTF8String]);
-
-    if (loadedNetdVersion.length > 0) {
-      if (bundledNetdVersion.length > 0 &&
-          ![loadedNetdVersion isEqualToString:bundledNetdVersion]) {
-        printf("%-20s | %s (bundled: %s)\n", "santanetd (BETA)", [loadedNetdVersion UTF8String],
-               [bundledNetdVersion UTF8String]);
-      } else {
-        printf("%-20s | %s\n", "santanetd (BETA)", [loadedNetdVersion UTF8String]);
-      }
-    } else if (bundledNetdVersion.length > 0 && netExtEnabled) {
-      printf("%-20s | %s\n", "santanetd (BETA)", [bundledNetdVersion UTF8String]);
-    }
+  if (loaded.length > 0) {
+    return (bundled.length > 0 && ![loaded isEqualToString:bundled]) ? @[ loaded, bundled ]
+                                                                     : @[ loaded ];
   }
-  exit(0);
+  return (bundled.length > 0 && netExtEnabled) ? @[ bundled ] : @[];
+}
+
+// Every component ships in the same signed bundle, so santad's signer stands for the install.
+- (NSString*)santadSigner {
+  return [[MOLCodesignChecker alloc] initWithBinaryPath:@(kSantaDPath)].signerDescription
+             ?: @"unknown";
 }
 
 - (NSDictionary*)queryLoadedNetdBundleInfo {
