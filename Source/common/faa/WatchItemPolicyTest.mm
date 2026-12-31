@@ -398,6 +398,22 @@ using santa::WatchItemRuleType;
   XCTAssertEqual(dataSet.size(), 2);
 }
 
+- (void)testDataWatchItemPolicyHash {
+  santa::SharedPtrValueHash<DataWatchItemPolicy> hash;
+
+  // Equal items hash equally
+  XCTAssertEqual(hash(std::make_shared<DataWatchItemPolicy>("rule", "v1", "/a")),
+                 hash(std::make_shared<DataWatchItemPolicy>("rule", "v1", "/a")));
+
+  // The paths of one rule share its name but don't collide
+  absl::flat_hash_set<size_t> hashes;
+  for (int i = 0; i < 1000; i++) {
+    hashes.insert(
+        hash(std::make_shared<DataWatchItemPolicy>("rule", "v1", "/a/" + std::to_string(i))));
+  }
+  XCTAssertEqual(hashes.size(), 1000);
+}
+
 - (void)testSetSharedProcessWatchItemPolicy {
   // Test that hash/eq functions for set of shared pointers works as expected
   SetSharedProcessWatchItemPolicy procSet;

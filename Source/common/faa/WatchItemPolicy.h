@@ -377,6 +377,13 @@ struct DataWatchItemPolicy : public WatchItemPolicyBase {
 
   bool operator!=(const WatchItemPolicyBase& other) const override { return !(*this == other); }
 
+  // Every path of a rule is an item of its own with the rule's name, so the path
+  // is part of the hash. With the name alone, all paths of a rule would collide.
+  template <typename H>
+  friend H AbslHashValue(H h, const DataWatchItemPolicy& p) {
+    return H::combine(std::move(h), p.name, p.path, p.path_type);
+  }
+
   std::string path;
   WatchItemPathType path_type;
 };
