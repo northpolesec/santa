@@ -1258,6 +1258,7 @@ static struct RuleIdentifiers UnruledIdentifiers() {
   [sut addExecutionRules:@[ [self _exampleBinaryRule] ] ruleCleanup:SNTRuleCleanupNone errors:nil];
   XCTAssertGreaterThan(sut.executionRuleCount, 0);
 
+  [dbq close];
   [[NSFileManager defaultManager] removeItemAtPath:dbPath error:NULL];
 }
 
